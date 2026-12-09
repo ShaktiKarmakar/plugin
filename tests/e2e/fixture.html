@@ -1,0 +1,12 @@
+<!doctype html><html><head><title>E2E Shop</title></head><body>
+<h1>E2E Shop</h1>
+<label for="q">Search products</label><input id="q" placeholder="Search…">
+<button id="buy" onclick="document.getElementById('status').textContent='clicked trusted=' + event.isTrusted; console.log('buy clicked', event.isTrusted); fetch('/api/cart?item=1').catch(()=>{})">Buy now</button>
+<label for="cv-file">Attach your CV</label><input type="file" id="cv-file">
+<canvas id="cv" width="200" height="100" style="border:1px solid #000"></canvas>
+<p id="status">idle</p><p id="keys"></p>
+<script>
+document.getElementById('cv').addEventListener('click', e => { document.getElementById('status').textContent = 'canvas ' + e.offsetX + ',' + e.offsetY + ' trusted=' + e.isTrusted; });
+document.addEventListener('keydown', e => { document.getElementById('keys').textContent += e.key + '(' + e.isTrusted + ') '; });
+console.error('boot error for test');
+</script></body></html>

@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "TabSocket — Multi-Model Browser Agent & MCP",
+  "short_name": "TabSocket",
+  "version": "0.3.0",
+  "description": "Multi-model AI browser agent (Gemini, OpenAI, OpenRouter, Claude) with an MCP bridge so coding CLIs can drive your browser.",
+  "permissions": [
+    "sidePanel",
+    "activeTab",
+    "tabs",
+    "scripting",
+    "storage",
+    "identity",
+    "debugger",
+    "tabGroups",
+    "alarms",
+    "downloads"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "action": {
+    "default_title": "Open TabSocket",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "src/background/service_worker.js",
+    "type": "module"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/index.html"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "sidepanel/approve.html",
+        "sidepanel/approve.js"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
+  ]
+}

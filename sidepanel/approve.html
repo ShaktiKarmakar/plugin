@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>TabSocket: approve agent action</title>
+  <link rel="icon" type="image/svg+xml" media="(prefers-color-scheme: dark)" href="../icons/logo-dark.svg" />
+  <link rel="icon" type="image/svg+xml" media="(prefers-color-scheme: light)" href="../icons/logo-light.svg" />
+  <style>
+    :root { color-scheme: light dark; --accent: #4f46e5; }
+    body { font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 18px; }
+    .head { display: flex; align-items: center; gap: 10px; margin: 0 0 6px; }
+    .head img { display: block; width: 24px; height: 24px; flex-shrink: 0; }
+    h1 { font-size: 15px; margin: 0; }
+    .site { font-weight: 600; }
+    .muted { opacity: 0.7; font-size: 12px; }
+    pre { white-space: pre-wrap; word-break: break-word; background: rgba(127,127,127,0.12); border-radius: 6px;
+          padding: 8px 10px; margin: 10px 0 12px; max-height: 120px; overflow: auto; font-size: 12px; }
+    .warn { color: #b45309; font-size: 12px; margin-bottom: 10px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; }
+    button { font: inherit; padding: 7px 12px; border-radius: 6px; border: 1px solid rgba(127,127,127,0.4);
+             background: transparent; cursor: pointer; }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+    button.deny { color: #dc2626; }
+    .secondary { margin-top: 10px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="../icons/logo-dark.svg" />
+      <img src="../icons/logo-light.svg" width="24" height="24" alt="TabSocket" />
+    </picture>
+    <h1><span id="agent">An agent</span> wants to act on <span id="host" class="site"></span></h1>
+  </div>
+  <div class="muted" id="kind"></div>
+  <pre id="summary"></pre>
+  <div id="danger" class="warn hidden">This can run code in the page or send your local files to the site. Only allow it if you asked for it.</div>
+  <div class="row">
+    <button id="allowSession" class="primary" data-decision="allow_session">Allow on this site for this session</button>
+    <button id="allowOnce" class="primary hidden" data-decision="allow_once">Allow once</button>
+    <button class="deny" data-decision="denied">Deny</button>
+  </div>
+  <div class="row secondary">
+    <button data-decision="always_allow">Always allow this site</button>
+    <button data-decision="always_read_only">Make this site read-only</button>
+  </div>
+  <p class="muted">You can change site rules any time in TabSocket Settings → Site permissions. This request expires in 2 minutes.</p>
+  <script type="module" src="approve.js"></script>
+</body>
+</html>

@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TabSocket</title>
+    <link rel="icon" type="image/svg+xml" href="../icons/logo-dark.svg" />
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Header -->
+      <header class="header">
+        <div class="header-row">
+          <div class="brand">
+            <img class="brand-logo" src="../icons/logo-dark.svg" width="20" height="20" alt="" />
+            <span class="brand-name">TabSocket</span>
+          </div>
+          <div class="header-actions">
+            <button id="accountBtn" class="account-pill" title="Account & License">Sign In</button>
+            <button id="newChatBtn" class="icon-btn" title="New chat" aria-label="New chat">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+            <button id="settingsBtn" class="icon-btn" title="Settings & API Keys" aria-label="Settings">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+              </svg>
+            </button>
+          </div>
+        </div>
+
+        <div class="selector-row">
+          <select id="providerSelect" class="compact-select" aria-label="AI Provider"></select>
+          <select id="modelSelect" class="compact-select model-select" aria-label="AI Model"></select>
+        </div>
+      </header>
+
+      <!-- Active Tab Context Bar -->
+      <div class="tab-bar">
+        <div class="tab-info" id="tabInfo" title="Current active tab">
+          <span class="tab-status-dot" id="tabStatusDot"></span>
+          <span class="tab-title" id="tabTitle">Detecting active tab…</span>
+        </div>
+        <div class="tab-actions">
+          <button id="screenshotBtn" class="chip-btn" title="Attach screenshot of current tab">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="5" width="18" height="14" rx="2" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            Snap
+          </button>
+          <button id="modeBadge" class="chip-btn mode-chip" title="Click to change permission mode"></button>
+        </div>
+      </div>
+
+      <!-- Missing API Key Banner -->
+      <div id="apiKeyBanner" class="banner hidden">
+        <span id="bannerMessage">Add your <strong id="bannerProviderName">Gemini</strong> API key to start chatting.</span>
+        <div class="banner-actions">
+          <button id="bannerOpenRouterOAuthBtn" class="banner-btn secondary">1-Click OpenRouter</button>
+          <button id="bannerSetupBtn" class="banner-btn">Configure</button>
+        </div>
+      </div>
+
+      <!-- Chat Feed -->
+      <main id="chatFeed" class="chat-feed">
+        <div id="emptyState" class="empty-state">
+          <div class="empty-logo">
+            <img src="../icons/logo-dark.svg" width="56" height="56" alt="TabSocket" />
+          </div>
+          <h2>Any AI, right in Chrome</h2>
+          <p>Use Gemini, OpenAI, OpenRouter, or Anthropic to inspect, summarize, and automate any open tab.</p>
+          <div class="starter-grid">
+            <button class="starter-btn" data-prompt="Summarize this page into key bullet points.">
+              Summarize this page
+            </button>
+            <button class="starter-btn" data-prompt="Inspect this page and list the main interactive actions available.">
+              Inspect page actions
+            </button>
+            <button class="starter-btn" data-prompt="Take a screenshot of this page and critique the UI and layout.">
+              Visual UI review
+            </button>
+            <button class="starter-btn" data-prompt="List all my open tabs and help me organize what I'm working on.">
+              Review open tabs
+            </button>
+          </div>
+        </div>
+      </main>
+
+      <!-- Composer -->
+      <footer class="composer-wrap">
+        <div id="attachmentPreview" class="attachment-preview hidden">
+          <img id="attachmentThumb" alt="Attached screenshot" />
+          <span>Screenshot attached</span>
+          <button id="removeAttachmentBtn" class="remove-attach" aria-label="Remove screenshot">&times;</button>
+        </div>
+
+        <form id="composerForm" class="composer">
+          <textarea
+            id="promptInput"
+            rows="1"
+            placeholder="Ask about this page or tell the agent what to do…"
+            aria-label="Message prompt"
+          ></textarea>
+          <button id="sendBtn" type="submit" class="send-btn" title="Send message">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+              <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" />
+            </svg>
+          </button>
+          <button id="stopBtn" type="button" class="stop-btn hidden" title="Stop agent">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor">
+              <rect x="5" y="5" width="14" height="14" rx="2" />
+            </svg>
+          </button>
+        </form>
+      </footer>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Settings">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>Settings &amp; Providers</h3>
+          <button id="closeSettingsBtn" class="icon-btn" aria-label="Close settings">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="settings-tabs" id="providerTabs"></div>
+
+          <section class="settings-section" id="providerConfigSection">
+            <!-- Shown when OpenRouter tab is active -->
+            <div id="openRouterOAuthBox" class="oauth-box hidden">
+              <div class="oauth-box-text">
+                <strong>1-Click Connect with OpenRouter</strong>
+                <span>Sign in with OAuth PKCE to access Gemini, OpenAI, and Claude without copying a key.</span>
+              </div>
+              <button id="openRouterOAuthBtn" type="button" class="primary-btn">Connect OpenRouter</button>
+            </div>
+
+            <!-- Shown when TabSocket Cloud tab is active -->
+            <div id="tabSocketCloudBox" class="oauth-box hidden">
+              <div class="oauth-box-text">
+                <strong>Managed TabSocket Cloud</strong>
+                <span id="tabSocketCloudStatusText">Sign in to your TabSocket account to use managed credits with zero API keys.</span>
+              </div>
+              <button id="tabSocketCloudAccountBtn" type="button" class="primary-btn">Manage Account</button>
+            </div>
+
+            <div class="field" id="cfgApiKeyField">
+              <div class="field-label-row">
+                <label for="cfgApiKey">API Key</label>
+                <a id="cfgKeyHelpLink" href="#" target="_blank" rel="noopener noreferrer" class="help-link">Get key &nearr;</a>
+              </div>
+              <div class="input-with-toggle">
+                <input id="cfgApiKey" type="password" autocomplete="off" spellcheck="false" />
+                <button id="toggleKeyVisBtn" type="button" class="text-btn">Show</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="cfgModel">Preset Model</label>
+              <select id="cfgModel"></select>
+            </div>
+
+            <div class="field">
+              <label for="cfgCustomModel">Custom Model ID <span class="muted">(optional, overrides preset)</span></label>
+              <input id="cfgCustomModel" type="text" placeholder="e.g. google/gemini-4-neon or anthropic/claude-sonnet-5" />
+            </div>
+
+            <div class="field">
+              <label for="cfgBaseUrl">Custom Base URL <span class="muted">(optional, e.g. Ollama/proxy)</span></label>
+              <input id="cfgBaseUrl" type="url" placeholder="Default official endpoint" />
+            </div>
+          </section>
+
+          <hr class="divider" />
+
+          <section class="settings-section">
+            <div class="field">
+              <label for="cfgPermissionMode">Browser Action Safety Mode</label>
+              <select id="cfgPermissionMode">
+                <option value="safe_auto">Safe Auto — auto-read pages, ask before clicking/typing/navigating</option>
+                <option value="ask">Ask Every Time — confirm every browser tool call</option>
+                <option value="auto">Autonomous — run all browser actions automatically</option>
+              </select>
+            </div>
+
+            <div class="field-label-row">
+              <label for="cfgTrustedInput">
+                Trusted input <span class="muted">(real mouse &amp; keyboard via Chrome debugger; shows Chrome's debugging bar while active)</span>
+              </label>
+              <input id="cfgTrustedInput" type="checkbox" checked />
+            </div>
+
+            <div class="field-label-row">
+              <label for="cfgShowAgentCursor">
+                Show agent cursor &amp; live glow <span class="muted">(a visible pointer and a glowing page border with a Stop button while the agent works)</span>
+              </label>
+              <input id="cfgShowAgentCursor" type="checkbox" checked />
+            </div>
+
+            <div class="field-inline">
+              <div class="field">
+                <label for="cfgMaxSteps">Max Steps / Turn</label>
+                <input id="cfgMaxSteps" type="number" min="1" max="40" value="15" />
+              </div>
+            </div>
+
+            <div class="field">
+              <label for="cfgSystemPrompt">Custom Instructions <span class="muted">(optional)</span></label>
+              <textarea id="cfgSystemPrompt" rows="3" placeholder="Optional extra behavior or persona instructions…"></textarea>
+            </div>
+          </section>
+
+          <hr class="divider" />
+
+          <section class="settings-section">
+            <div class="field-label-row">
+              <label for="cfgTunnelEnabled">
+                CLI / MCP Tunnel <span id="tunnelStatusBadge" class="tunnel-pill off">Off</span>
+              </label>
+              <input id="cfgTunnelEnabled" type="checkbox" />
+            </div>
+
+            <div class="field">
+              <label for="cfgTunnelUrl">Bridge URL</label>
+              <input id="cfgTunnelUrl" type="url" placeholder="http://127.0.0.1:41937" />
+            </div>
+
+            <div class="field">
+              <div class="field-label-row">
+                <label for="cfgTunnelToken">Pairing Token <span class="muted">(TABSOCKET_BRIDGE_TOKEN)</span></label>
+                <button id="genTunnelTokenBtn" type="button" class="text-btn">Generate</button>
+              </div>
+              <input id="cfgTunnelToken" type="text" autocomplete="off" spellcheck="false" placeholder="Shared secret token" />
+            </div>
+
+            <div class="tunnel-copy-row">
+              <button id="copyStdMcpBtn" type="button" class="text-btn">Copy Antigravity / Cursor MCP</button>
+              <button id="copyOpenCodeMcpBtn" type="button" class="text-btn">Copy OpenCode MCP</button>
+              <button id="copyClaudeMcpBtn" type="button" class="text-btn">Copy Claude Code command</button>
+              <button id="copyCodexMcpBtn" type="button" class="text-btn">Copy Codex CLI TOML</button>
+            </div>
+
+            <div class="field-inline">
+              <div class="field">
+                <label for="cfgAgentWindow">Agent tabs open in</label>
+                <select id="cfgAgentWindow">
+                  <option value="current">A tab group in my current window (recommended)</option>
+                  <option value="separate">A separate background window</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cfgOnSessionEnd">When an agent session ends</label>
+                <select id="cfgOnSessionEnd">
+                  <option value="ungroup">Ungroup its tabs (keep them open)</option>
+                  <option value="close">Close its tabs</option>
+                  <option value="keep">Keep the tab group</option>
+                </select>
+              </div>
+            </div>
+          </section>
+
+          <hr class="divider" />
+
+          <section class="settings-section" id="sitePermissionsSection">
+            <div class="field">
+              <label>Site permissions <span class="muted">(your rules, stored only in this browser; changes apply immediately)</span></label>
+              <div class="field">
+                <label for="cfgMcpDefault">Sites without a rule, for external agents (CLI / MCP)</label>
+                <select id="cfgMcpDefault">
+                  <option value="ask">Ask before actions (reading is automatic)</option>
+                  <option value="allow">Allow everything</option>
+                  <option value="read_only">Read-only</option>
+                  <option value="block">Block</option>
+                </select>
+              </div>
+              <p class="muted site-note">localhost, 127.0.0.1, *.test and *.localhost are allowed unless you add a rule. The side panel uses its safety mode above, plus your read-only and block rules.</p>
+            </div>
+            <div class="site-rule-add">
+              <input id="siteRuleInput" type="text" placeholder="example.com or *.example.com" spellcheck="false" />
+              <select id="siteRuleMode">
+                <option value="allow">Allow</option>
+                <option value="ask">Ask</option>
+                <option value="read_only">Read-only</option>
+                <option value="block">Block</option>
+              </select>
+              <button id="siteRuleAddBtn" type="button" class="text-btn">Add rule</button>
+            </div>
+            <ul id="siteRuleList" class="site-rule-list"></ul>
+          </section>
+        </div>
+
+        <div class="modal-footer">
+          <span id="saveStatus" class="save-status">Keys stay local in Chrome storage.</span>
+          <button id="saveSettingsBtn" class="primary-btn">Save Settings</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Account & Auth Modal -->
+    <div id="authModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Account and License">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>Account &amp; License</h3>
+          <button id="closeAuthBtn" class="icon-btn" aria-label="Close account modal">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          <!-- Signed-out view -->
+          <div id="authSignedOutView" class="settings-section">
+            <div class="auth-mode-tabs">
+              <button id="authTabLogin" type="button" class="provider-tab active">Sign In</button>
+              <button id="authTabSignup" type="button" class="provider-tab">Create Account</button>
+            </div>
+
+            <form id="authForm" class="settings-section">
+              <div id="authNameField" class="field hidden">
+                <label for="authName">Name</label>
+                <input id="authName" type="text" placeholder="Your name" autocomplete="name" />
+              </div>
+
+              <div class="field">
+                <label for="authEmail">Email</label>
+                <input id="authEmail" type="email" required placeholder="you@example.com" autocomplete="email" />
+              </div>
+
+              <div class="field">
+                <label for="authPassword">Password</label>
+                <input id="authPassword" type="password" required minlength="6" placeholder="At least 6 characters" autocomplete="current-password" />
+              </div>
+
+              <div class="field">
+                <label for="authServerUrl">Auth Server URL <span class="muted">(local or deployed)</span></label>
+                <input id="authServerUrl" type="url" placeholder="http://127.0.0.1:41938" />
+              </div>
+
+              <div id="authError" class="auth-msg error hidden"></div>
+              <button id="authSubmitBtn" type="submit" class="primary-btn">Sign In</button>
+            </form>
+          </div>
+
+          <!-- Signed-in view -->
+          <div id="authSignedInView" class="settings-section hidden">
+            <div class="account-card">
+              <div>
+                <div class="account-name" id="acctName"></div>
+                <div class="account-email" id="acctEmail"></div>
+              </div>
+              <span id="acctPlanBadge" class="plan-badge free">FREE</span>
+            </div>
+
+            <div class="credits-card">
+              <div>
+                <div class="credits-label">TabSocket Cloud Credits</div>
+                <div class="credits-value" id="acctCredits">0 credits</div>
+              </div>
+              <button id="topUpCreditsBtn" type="button" class="text-btn">+500 Demo Credits</button>
+            </div>
+
+            <div class="entitlements-list" id="entitlementsList"></div>
+
+            <div id="licenseBox" class="settings-section">
+              <div class="field">
+                <label for="licenseKeyInput">Activate Pro License Key</label>
+                <div class="input-with-toggle">
+                  <input id="licenseKeyInput" type="text" placeholder="TABSOCKET-PRO-DEMO-2026" spellcheck="false" />
+                  <button id="activateLicenseBtn" type="button" class="primary-btn">Activate</button>
+                </div>
+                <span class="muted" style="font-size: 11px;">Local test key: <code>TABSOCKET-PRO-DEMO-2026</code></span>
+              </div>
+            </div>
+
+            <div id="acctFeedback" class="auth-msg hidden"></div>
+
+            <button id="signOutBtn" type="button" class="danger-outline-btn">Sign Out</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
