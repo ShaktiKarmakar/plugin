@@ -42,11 +42,17 @@ let openRouterCatalog = null;
 let openRouterOAuthRunning = false;
 
 // DOM refs
+const cliStatusBtn = document.getElementById('cliStatusBtn');
+const cliStatusLabel = document.getElementById('cliStatusLabel');
 const accountBtn = document.getElementById('accountBtn');
 const providerSelect = document.getElementById('providerSelect');
 const modelSelect = document.getElementById('modelSelect');
 const tabTitle = document.getElementById('tabTitle');
 const tabStatusDot = document.getElementById('tabStatusDot');
+const privacyStrip = document.getElementById('privacyStrip');
+const privacyStripText = document.getElementById('privacyStripText');
+const privacyStopBtn = document.getElementById('privacyStopBtn');
+const privacyManageBtn = document.getElementById('privacyManageBtn');
 const modeBadge = document.getElementById('modeBadge');
 const screenshotBtn = document.getElementById('screenshotBtn');
 const apiKeyBanner = document.getElementById('apiKeyBanner');
@@ -87,15 +93,30 @@ const cfgTrustedInput = document.getElementById('cfgTrustedInput');
 const cfgShowAgentCursor = document.getElementById('cfgShowAgentCursor');
 const cfgMaxSteps = document.getElementById('cfgMaxSteps');
 const cfgSystemPrompt = document.getElementById('cfgSystemPrompt');
-const cfgTunnelEnabled = document.getElementById('cfgTunnelEnabled');
-const cfgTunnelUrl = document.getElementById('cfgTunnelUrl');
-const cfgTunnelToken = document.getElementById('cfgTunnelToken');
-const genTunnelTokenBtn = document.getElementById('genTunnelTokenBtn');
 const tunnelStatusBadge = document.getElementById('tunnelStatusBadge');
-const copyStdMcpBtn = document.getElementById('copyStdMcpBtn');
-const copyOpenCodeMcpBtn = document.getElementById('copyOpenCodeMcpBtn');
+const openCliFromSettingsBtn = document.getElementById('openCliFromSettingsBtn');
 const saveSettingsBtn = document.getElementById('saveSettingsBtn');
 const saveStatus = document.getElementById('saveStatus');
+
+// Connect CLI modal refs
+const cliModal = document.getElementById('cliModal');
+const closeCliBtn = document.getElementById('closeCliBtn');
+const cliModalBadge = document.getElementById('cliModalBadge');
+const cliEnabledToggle = document.getElementById('cliEnabledToggle');
+const cliLiveSessionsText = document.getElementById('cliLiveSessionsText');
+const cliStopAllBtn = document.getElementById('cliStopAllBtn');
+const cliSetupPreview = document.getElementById('cliSetupPreview');
+const copySetupCmdBtn = document.getElementById('copySetupCmdBtn');
+const cliCopyStatus = document.getElementById('cliCopyStatus');
+const cfgTunnelUrl = document.getElementById('cfgTunnelUrl');
+const cfgTunnelToken = document.getElementById('cfgTunnelToken');
+const cfgBrowserName = document.getElementById('cfgBrowserName');
+const genTunnelTokenBtn = document.getElementById('genTunnelTokenBtn');
+const copyStdMcpBtn = document.getElementById('copyStdMcpBtn');
+const copyTomlMcpBtn = document.getElementById('copyTomlMcpBtn');
+const copyOpenCodeMcpBtn = document.getElementById('copyOpenCodeMcpBtn');
+
+let latestLiveStatus = null;
 
 // Account & Auth modal refs
 const authModal = document.getElementById('authModal');
@@ -305,7 +326,7 @@ function renderAuthModalContent() {
       `<div class="entitlement-item unlocked">&#10003; Multi-model BYOK &amp; 1-Click OpenRouter OAuth</div>`,
       `<div class="entitlement-item unlocked">&#10003; Managed TabSocket Cloud Credits</div>`,
       `<div class="entitlement-item ${ent.canUseAutonomousMode ? 'unlocked' : ''}">${ent.canUseAutonomousMode ? '&#10003;' : '&#128274;'} Autonomous Mode (up to ${ent.maxSteps} steps/turn)</div>`,
-      `<div class="entitlement-item ${ent.canUseCliTunnel ? 'unlocked' : ''}">${ent.canUseCliTunnel ? '&#10003;' : '&#128274;'} CLI / MCP Browser Tunnel (Antigravity, OpenCode)</div>`,
+      `<div class="entitlement-item ${ent.canUseCliTunnel ? 'unlocked' : ''}">${ent.canUseCliTunnel ? '&#10003;' : '&#128274;'} CLI / MCP Browser Tunnel (any MCP-compatible CLI)</div>`,
     ].join('');
 
     licenseBox.classList.toggle('hidden', ent.plan === 'pro');
@@ -340,6 +361,7 @@ async function refreshActiveTab() {
   try {
     const res = await sendBgMessage('GET_ACTIVE_TAB');
     if (res?.ok && res.tab) {
+      bindPanelToTab(res.tab);
       const host = (() => {
         try {
           return new URL(res.tab.url).hostname;
@@ -539,6 +561,25 @@ async function handleSendPrompt(rawText) {
   chrome.runtime.sendMessage({ target: 'TABSOCKET_BG', type: 'AGENT_RUN_START' }).catch(() => {});
 
   const modelLabel = getEffectiveModel(settings);
+  // The run stays on the tab the user was looking at when they sent the message.
+  const startTab = await sendBgMessage('GET_ACTIVE_TAB').catch(() => null);
+  const pinnedTabId = typeof startTab?.tab?.id === 'number' ? startTab.tab.id : null;
+  // Text arrives as it is written; one bubble per model reply.
+  let liveBubble = null;
+  let liveText = '';
+  let liveFrame = 0;
+  const paintLive = () => {
+    liveFrame = 0;
+    if (liveBubble) {
+      liveBubble.innerHTML = renderMarkdown(liveText);
+      scrollChatToBottom();
+    }
+  };
+  const dropLive = () => {
+    liveBubble?.parentElement?.remove();
+    liveBubble = null;
+    liveText = '';
+  };
   let thinkingEl = createThinkingIndicator(`Thinking with ${modelLabel}…`);
   const activeCards = new Map();
 
@@ -554,6 +595,28 @@ async function handleSendPrompt(rawText) {
       settings,
       messages,
       signal: abortController.signal,
+      pinnedTabId,
+      checkPolicy: async (name, args) => (await sendBgMessage('POLICY_CHECK', { name, args }))?.verdict,
+      allowSite: (host) => sendBgMessage('POLICY_ALLOW_SITE', { host }),
+      onTextDelta: (delta) => {
+        removeThinking();
+        if (!liveBubble) {
+          emptyState.classList.add('hidden');
+          const wrap = document.createElement('div');
+          wrap.className = 'msg msg-assistant';
+          liveBubble = document.createElement('div');
+          liveBubble.className = 'bubble';
+          wrap.appendChild(liveBubble);
+          chatFeed.appendChild(wrap);
+        }
+        liveText += delta;
+        if (!liveFrame) liveFrame = requestAnimationFrame(paintLive);
+      },
+      onStreamReset: dropLive,
+      onRetry: ({ attempt, waitMs }) => {
+        removeThinking();
+        thinkingEl = createThinkingIndicator(`The model is busy. Retry ${attempt} in ${Math.ceil(waitMs / 1000)} s…`);
+      },
       executeTool: async (name, args) => {
         const res = await sendBgMessage('EXECUTE_TOOL', { name, args });
         if (!res?.ok) {
@@ -561,7 +624,7 @@ async function handleSendPrompt(rawText) {
         }
         return res.result;
       },
-      requestApproval: (toolCall) =>
+      requestApproval: (toolCall, info = {}) =>
         new Promise((resolve) => {
           removeThinking();
           const cardRef = createToolCard(toolCall, 'approval');
@@ -582,9 +645,14 @@ async function handleSendPrompt(rawText) {
           denyBtn.className = 'tool-btn deny';
           denyBtn.textContent = 'Deny';
 
+          // Shown when the user's site rules say "ask" for this site.
+          const allowSiteBtn = document.createElement('button');
+          allowSiteBtn.className = 'tool-btn allow-all';
+          allowSiteBtn.textContent = `Always allow ${info.host || 'this site'}`;
+
           const finish = (decision) => {
             bar.remove();
-            if (decision === 'allow' || decision === 'allow_all') {
+            if (decision === 'allow' || decision === 'allow_all' || decision === 'allow_site') {
               cardRef.card.classList.remove('pending');
               cardRef.statusEl.className = 'tool-status running';
               cardRef.statusEl.textContent = 'Running…';
@@ -595,6 +663,7 @@ async function handleSendPrompt(rawText) {
           allowBtn.addEventListener('click', () => finish('allow'));
           allowAllBtn.addEventListener('click', () => finish('allow_all'));
           denyBtn.addEventListener('click', () => finish('deny'));
+          allowSiteBtn.addEventListener('click', () => finish('allow_site'));
 
           abortController?.signal.addEventListener(
             'abort',
@@ -602,13 +671,22 @@ async function handleSendPrompt(rawText) {
             { once: true }
           );
 
-          bar.append(allowBtn, allowAllBtn, denyBtn);
+          if (info.sitePrompt && info.host) bar.append(allowBtn, allowSiteBtn, denyBtn);
+          else bar.append(allowBtn, allowAllBtn, denyBtn);
           cardRef.card.appendChild(bar);
           scrollChatToBottom();
         }),
       onAssistantMessage: (assistantMsg) => {
         removeThinking();
-        if (assistantMsg.text) {
+        if (liveBubble) {
+          // The streamed bubble becomes the final one.
+          if (liveFrame) cancelAnimationFrame(liveFrame);
+          liveFrame = 0;
+          if (assistantMsg.text) liveBubble.innerHTML = renderMarkdown(assistantMsg.text);
+          else liveBubble.parentElement?.remove();
+          liveBubble = null;
+          liveText = '';
+        } else if (assistantMsg.text) {
           appendAssistantBubble(assistantMsg.text);
         }
       },
@@ -758,23 +836,240 @@ function renderProviderFields() {
   cfgBaseUrl.placeholder = provider.defaultBaseUrl;
 }
 
-async function refreshTunnelStatusBadge() {
+function generatePairingToken() {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function parseTunnelPort(urlText) {
   try {
-    const res = await sendBgMessage('GET_TUNNEL_STATUS');
-    if (res?.connected) {
-      tunnelStatusBadge.textContent = 'Connected';
-      tunnelStatusBadge.className = 'tunnel-pill connected';
-    } else if (res?.active) {
-      tunnelStatusBadge.textContent = 'Waiting for CLI';
-      tunnelStatusBadge.className = 'tunnel-pill waiting';
+    const parsed = new URL(urlText || 'http://127.0.0.1:41937');
+    if (parsed.port) return Number(parsed.port);
+  } catch {
+    // keep default
+  }
+  return 41937;
+}
+
+function updateCliSetupPreview() {
+  if (!cliSetupPreview) return;
+  const token = cfgTunnelToken.value.trim();
+  const masked = token ? `${token.slice(0, 6)}…${token.slice(-4)}` : '<auto-generated>';
+  const port = parseTunnelPort(cfgTunnelUrl.value.trim());
+  const browser = cfgBrowserName.value.trim();
+  cliSetupPreview.textContent = buildMcpConfigSnippet({
+    target: 'setup',
+    token: masked,
+    port,
+    browser,
+  });
+}
+
+function applyLiveStatusUI(status) {
+  latestLiveStatus = status || null;
+  const tunnel = status?.tunnel || { active: false, connected: false };
+  const liveTabs = Array.isArray(status?.liveTabs) ? status.liveTabs : [];
+  const sessions = Array.isArray(status?.sessions) ? status.sessions : [];
+  const activeTab = status?.activeTab || null;
+  const anyLive = liveTabs.length > 0 || (status?.activeToolCount || 0) > 0;
+
+  // Header CLI pill
+  if (cliStatusBtn && cliStatusLabel) {
+    if (anyLive) {
+      cliStatusBtn.className = 'cli-pill live';
+      cliStatusLabel.textContent = 'AI Live';
+    } else if (tunnel.connected && activeTab?.isAttached) {
+      cliStatusBtn.className = 'cli-pill live';
+      cliStatusLabel.textContent = 'CLI Ready';
+    } else if (tunnel.connected) {
+      cliStatusBtn.className = 'cli-pill connected';
+      cliStatusLabel.textContent = 'CLI On';
+    } else if (tunnel.active) {
+      cliStatusBtn.className = 'cli-pill waiting';
+      cliStatusLabel.textContent = 'CLI Wait';
     } else {
-      tunnelStatusBadge.textContent = 'Off';
-      tunnelStatusBadge.className = 'tunnel-pill off';
+      cliStatusBtn.className = 'cli-pill off';
+      cliStatusLabel.textContent = 'Connect CLI';
+    }
+  }
+
+  // Badges inside Settings & Connect CLI modal
+  const badgeText = tunnel.connected ? 'Connected' : tunnel.active ? 'Waiting for CLI' : 'Off';
+  const badgeClass = tunnel.connected ? 'tunnel-pill connected' : tunnel.active ? 'tunnel-pill waiting' : 'tunnel-pill off';
+  if (tunnelStatusBadge) {
+    tunnelStatusBadge.textContent = badgeText;
+    tunnelStatusBadge.className = badgeClass;
+  }
+  if (cliModalBadge) {
+    cliModalBadge.textContent = badgeText;
+    cliModalBadge.className = badgeClass;
+  }
+  if (cliStopAllBtn) {
+    cliStopAllBtn.classList.toggle('hidden', liveTabs.length === 0);
+  }
+  if (cliLiveSessionsText) {
+    if (anyLive) {
+      const labels = [...new Set(liveTabs.map((t) => t.label))].join(', ') || 'AI agent';
+      cliLiveSessionsText.textContent = `Active now on ${liveTabs.length || 1} tab(s): ${labels}`;
+    } else if (tunnel.connected) {
+      cliLiveSessionsText.textContent = sessions.length
+        ? `Connected · ${sessions.map((s) => `${s.label}${s.tabCount ? ` (${s.tabCount} tab${s.tabCount > 1 ? 's' : ''})` : ''}`).join(', ')}`
+        : 'Connected to local MCP bridge and ready for agent calls.';
+    } else if (tunnel.active) {
+      cliLiveSessionsText.textContent = 'Tunnel enabled — run the setup command in your terminal, then reload MCP servers.';
+    } else {
+      cliLiveSessionsText.textContent = 'Allow MCP agents on this machine to control tabs via TabSocket.';
+    }
+  }
+
+  // Live Privacy & Activity Strip below the active tab bar
+  if (!privacyStrip) return;
+  if (activeTab?.isLive) {
+    privacyStrip.className = 'privacy-strip live';
+    privacyStripText.textContent = `In use · ${activeTab.inUseBy || 'AI active on this tab'}`;
+    privacyStopBtn.textContent = 'Stop';
+    privacyStopBtn.dataset.mode = 'tab';
+    privacyStopBtn.classList.remove('hidden');
+    privacyManageBtn.classList.add('hidden');
+  } else if (liveTabs.length > 0) {
+    privacyStrip.className = 'privacy-strip live';
+    privacyStripText.textContent = `AI active on ${liveTabs.length} other tab${liveTabs.length > 1 ? 's' : ''}`;
+    privacyStopBtn.textContent = 'Stop all';
+    privacyStopBtn.dataset.mode = 'all';
+    privacyStopBtn.classList.remove('hidden');
+    privacyManageBtn.classList.add('hidden');
+  } else if (activeTab?.isAttached) {
+    privacyStrip.className = 'privacy-strip live';
+    privacyStripText.textContent = tunnel.connected
+      ? 'This tab is shared with CLI · Ready'
+      : 'This tab is ready · Waiting for CLI';
+    privacyStopBtn.classList.add('hidden');
+    privacyManageBtn.textContent = 'Detach';
+    privacyManageBtn.dataset.action = 'detach';
+    privacyManageBtn.classList.remove('hidden');
+  } else if (tunnel.connected) {
+    const mode = activeTab?.siteMode || 'ask';
+    const otherAttached = status?.attachedTab && status.attachedTab.id !== activeTab?.id ? status.attachedTab : null;
+    if (activeTab?.restricted) {
+      privacyStrip.className = 'privacy-strip connected';
+      privacyStripText.textContent = otherAttached
+        ? `Shared: ${otherAttached.title.slice(0, 28)} · Private tab`
+        : 'CLI connected · Browser internal page';
+      privacyManageBtn.textContent = 'CLI';
+      privacyManageBtn.dataset.action = 'cli';
+    } else if (mode === 'block') {
+      privacyStrip.className = 'privacy-strip blocked';
+      privacyStripText.textContent = 'CLI connected · Blocked on this site';
+      privacyManageBtn.textContent = 'CLI';
+      privacyManageBtn.dataset.action = 'cli';
+    } else if (mode === 'read_only') {
+      privacyStrip.className = 'privacy-strip connected';
+      privacyStripText.textContent = 'CLI connected · Read-only on this site';
+      privacyManageBtn.textContent = 'CLI';
+      privacyManageBtn.dataset.action = 'cli';
+    } else if (otherAttached) {
+      privacyStrip.className = 'privacy-strip connected';
+      privacyStripText.textContent = `Shared: ${otherAttached.title.slice(0, 26)} · This tab is private`;
+      privacyManageBtn.textContent = 'Switch here';
+      privacyManageBtn.dataset.action = 'attach';
+    } else if (activeTab?.ownedBySession) {
+      privacyStrip.className = 'privacy-strip connected';
+      privacyStripText.textContent = `AI tab · Managed by ${activeTab.ownedBySession}`;
+      privacyManageBtn.textContent = 'CLI';
+      privacyManageBtn.dataset.action = 'cli';
+    } else {
+      privacyStrip.className = 'privacy-strip connected';
+      privacyStripText.textContent = 'CLI connected · This tab is private';
+      privacyManageBtn.textContent = 'Share tab';
+      privacyManageBtn.dataset.action = 'attach';
+    }
+    privacyStopBtn.classList.add('hidden');
+    privacyManageBtn.classList.remove('hidden');
+  } else if (activeTab && !activeTab.restricted && (activeTab.siteMode === 'block' || activeTab.siteMode === 'read_only')) {
+    privacyStrip.className = activeTab.siteMode === 'block' ? 'privacy-strip blocked' : 'privacy-strip';
+    privacyStripText.textContent =
+      activeTab.siteMode === 'block' ? 'Site rule: Blocked for AI agents' : 'Site rule: Read-only for AI agents';
+    privacyStopBtn.classList.add('hidden');
+    privacyManageBtn.classList.add('hidden');
+  } else {
+    privacyStrip.className = 'privacy-strip hidden';
+  }
+}
+
+async function refreshLiveStatus() {
+  try {
+    const res = await sendBgMessage('GET_LIVE_STATUS');
+    if (res?.ok && res.status) {
+      applyLiveStatusUI(res.status);
+      return;
     }
   } catch {
-    tunnelStatusBadge.textContent = 'Off';
-    tunnelStatusBadge.className = 'tunnel-pill off';
+    // fall through
   }
+  applyLiveStatusUI(null);
+}
+
+async function refreshTunnelStatusBadge() {
+  await refreshLiveStatus();
+}
+
+function openCliModal() {
+  cliEnabledToggle.checked = Boolean(settings.tunnel?.enabled);
+  cfgTunnelUrl.value = settings.tunnel?.url || 'http://127.0.0.1:41937';
+  cfgTunnelToken.value = settings.tunnel?.token || '';
+  cfgBrowserName.value = settings.tunnel?.browserName || '';
+  document.getElementById('cfgAgentWindow').value = settings.agentTabPlacement === 'separate' ? 'separate' : 'current';
+  document.getElementById('cfgOnSessionEnd').value = settings.onSessionEnd || 'ungroup';
+  cliCopyStatus.textContent = '';
+  updateCliSetupPreview();
+  refreshLiveStatus();
+  cliModal.classList.remove('hidden');
+}
+
+function closeCliModal() {
+  cliModal.classList.add('hidden');
+}
+
+async function persistCliSettings({ forceEnable = false } = {}) {
+  const targetTunnelUrl = cfgTunnelUrl.value.trim() || 'http://127.0.0.1:41937';
+  const localDev = isLocalBridgeUrl(targetTunnelUrl);
+  const ent = getEntitlements(settings.auth, { localDev });
+  const wantEnabled = forceEnable ? true : cliEnabledToggle.checked;
+
+  if (wantEnabled && !ent.canUseCliTunnel) {
+    cliEnabledToggle.checked = false;
+    cliCopyStatus.textContent = 'Sign in & activate Pro for remote CLI Tunnel URLs.';
+    openAuthModal('login');
+    return false;
+  }
+
+  let token = cfgTunnelToken.value.trim();
+  if (wantEnabled && !token) {
+    token = generatePairingToken();
+    cfgTunnelToken.value = token;
+  }
+  cliEnabledToggle.checked = wantEnabled;
+
+  settings = await saveSettings({
+    ...settings,
+    agentTabPlacement: document.getElementById('cfgAgentWindow').value,
+    onSessionEnd: document.getElementById('cfgOnSessionEnd').value,
+    tunnel: {
+      enabled: wantEnabled,
+      url: targetTunnelUrl,
+      token,
+      browserName: cfgBrowserName.value.trim().slice(0, 48),
+    },
+  });
+  updateCliSetupPreview();
+  if (wantEnabled) {
+    void autoAttachCurrentTab();
+  } else {
+    void sendBgMessage('DETACH_ACTIVE_TAB', { rememberManual: false }).catch(() => {});
+  }
+  setTimeout(() => refreshLiveStatus(), 250);
+  return true;
 }
 
 function openSettingsModal(providerId = settings.activeProvider) {
@@ -783,19 +1078,14 @@ function openSettingsModal(providerId = settings.activeProvider) {
   cfgPermissionMode.value = settings.permissionMode;
   cfgTrustedInput.checked = settings.trustedInput !== false;
   cfgShowAgentCursor.checked = settings.showAgentCursor !== false;
-  document.getElementById('cfgAgentWindow').value = settings.agentTabPlacement === 'separate' ? 'separate' : 'current';
-  document.getElementById('cfgOnSessionEnd').value = settings.onSessionEnd || 'ungroup';
   renderSiteRules();
   cfgMaxSteps.value = String(settings.maxSteps || 15);
   cfgSystemPrompt.value = settings.systemPrompt || '';
-  cfgTunnelEnabled.checked = Boolean(settings.tunnel?.enabled);
-  cfgTunnelUrl.value = settings.tunnel?.url || 'http://127.0.0.1:41937';
-  cfgTunnelToken.value = settings.tunnel?.token || '';
   saveStatus.textContent = 'Keys stay local in Chrome storage.';
 
   renderSettingsProviderTabs();
   renderProviderFields();
-  refreshTunnelStatusBadge();
+  refreshLiveStatus();
   settingsModal.classList.remove('hidden');
   if (settingsTabProvider === 'openrouter') {
     void refreshOpenRouterModels();
@@ -939,32 +1229,79 @@ tabSocketCloudAccountBtn.addEventListener('click', () => {
 });
 
 async function copyMcpConfig(target) {
-  const token = cfgTunnelToken.value.trim() || 'GENERATE_A_TOKEN_FIRST';
-  let port = 41937;
+  const savedOk = await persistCliSettings({ forceEnable: true });
+  if (!savedOk) return;
+  const token = settings.tunnel?.token || cfgTunnelToken.value.trim();
+  const port = parseTunnelPort(settings.tunnel?.url || cfgTunnelUrl.value.trim());
+  const browser = settings.tunnel?.browserName || cfgBrowserName.value.trim();
+  const snippet = buildMcpConfigSnippet({ target, token, port, browser });
   try {
-    const parsed = new URL(cfgTunnelUrl.value.trim() || 'http://127.0.0.1:41937');
-    if (parsed.port) port = Number(parsed.port);
-  } catch {
-    // keep default
-  }
-  const json = buildMcpConfigSnippet({ target, token, port });
-  try {
-    await navigator.clipboard.writeText(json);
+    await navigator.clipboard.writeText(snippet);
     const labels = {
-      opencode: 'Copied OpenCode MCP JSON!',
-      claude: 'Copied! Paste the command into your terminal.',
-      codex: 'Copied! Paste into ~/.codex/config.toml.',
+      setup: 'Tunnel enabled & saved! Paste this command in your terminal, then reload MCP servers.',
+      opencode: 'Tunnel enabled & saved! Copied OpenCode MCP JSON.',
+      toml: 'Tunnel enabled & saved! Copied TOML MCP config.',
+      standard: 'Tunnel enabled & saved! Copied standard MCP JSON.',
     };
-    saveStatus.textContent = labels[target] || 'Copied Antigravity/Cursor MCP JSON!';
+    cliCopyStatus.textContent = labels[target] || labels.standard;
   } catch {
-    saveStatus.textContent = 'Clipboard unavailable — copy manually from README.';
+    cliCopyStatus.textContent = 'Clipboard unavailable — copy manually from the preview above.';
   }
 }
 
-copyStdMcpBtn.addEventListener('click', () => copyMcpConfig('standard'));
-copyOpenCodeMcpBtn.addEventListener('click', () => copyMcpConfig('opencode'));
-document.getElementById('copyClaudeMcpBtn')?.addEventListener('click', () => copyMcpConfig('claude'));
-document.getElementById('copyCodexMcpBtn')?.addEventListener('click', () => copyMcpConfig('codex'));
+async function autoAttachCurrentTab(tabId = null) {
+  if (!settings?.tunnel?.enabled) return;
+  await sendBgMessage('ATTACH_ACTIVE_TAB', { ...(typeof tabId === 'number' ? { tabId } : {}), manual: false }).catch(() => {});
+}
+
+cliStatusBtn?.addEventListener('click', () => openCliModal());
+privacyManageBtn?.addEventListener('click', async () => {
+  const action = privacyManageBtn.dataset.action || 'cli';
+  const activeId = latestLiveStatus?.activeTab?.id;
+  if (action === 'detach') {
+    await sendBgMessage('DETACH_ACTIVE_TAB', { tabId: activeId, rememberManual: true }).catch(() => {});
+    refreshLiveStatus();
+  } else if (action === 'attach') {
+    await sendBgMessage('ATTACH_ACTIVE_TAB', { tabId: activeId, manual: true }).catch(() => {});
+    refreshLiveStatus();
+  } else {
+    openCliModal();
+  }
+});
+openCliFromSettingsBtn?.addEventListener('click', () => {
+  closeSettingsModal();
+  openCliModal();
+});
+closeCliBtn?.addEventListener('click', closeCliModal);
+cliModal?.addEventListener('click', (e) => {
+  if (e.target === cliModal) closeCliModal();
+});
+cliEnabledToggle?.addEventListener('change', () => {
+  void persistCliSettings();
+});
+cliStopAllBtn?.addEventListener('click', async () => {
+  await sendBgMessage('STOP_ALL_AGENTS').catch(() => {});
+  refreshLiveStatus();
+});
+privacyStopBtn?.addEventListener('click', async () => {
+  if (privacyStopBtn.dataset.mode === 'tab' && typeof latestLiveStatus?.activeTab?.id === 'number') {
+    await sendBgMessage('AGENT_STOP', { tabId: latestLiveStatus.activeTab.id }).catch(() => {});
+  } else {
+    await sendBgMessage('STOP_ALL_AGENTS').catch(() => {});
+  }
+  abortController?.abort();
+  refreshLiveStatus();
+});
+copySetupCmdBtn?.addEventListener('click', () => copyMcpConfig('setup'));
+copyStdMcpBtn?.addEventListener('click', () => copyMcpConfig('standard'));
+copyTomlMcpBtn?.addEventListener('click', () => copyMcpConfig('toml'));
+copyOpenCodeMcpBtn?.addEventListener('click', () => copyMcpConfig('opencode'));
+
+cfgTunnelUrl?.addEventListener('change', () => void persistCliSettings());
+cfgTunnelToken?.addEventListener('change', () => void persistCliSettings());
+cfgBrowserName?.addEventListener('change', () => void persistCliSettings());
+document.getElementById('cfgAgentWindow')?.addEventListener('change', () => void persistCliSettings());
+document.getElementById('cfgOnSessionEnd')?.addEventListener('change', () => void persistCliSettings());
 
 closeSettingsBtn.addEventListener('click', closeSettingsModal);
 settingsModal.addEventListener('click', (e) => {
@@ -977,25 +1314,21 @@ toggleKeyVisBtn.addEventListener('click', () => {
   toggleKeyVisBtn.textContent = isHidden ? 'Hide' : 'Show';
 });
 
-genTunnelTokenBtn.addEventListener('click', () => {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  cfgTunnelToken.value = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+genTunnelTokenBtn?.addEventListener('click', async () => {
+  cfgTunnelToken.value = generatePairingToken();
+  await persistCliSettings();
+  cliCopyStatus.textContent = 'Generated and saved a new pairing token. Re-run setup in your CLI to sync it.';
 });
 
 saveSettingsBtn.addEventListener('click', async () => {
   syncCurrentProviderDraft();
-  const targetTunnelUrl = cfgTunnelUrl.value.trim() || 'http://127.0.0.1:41937';
+  const targetTunnelUrl = settings.tunnel?.url || 'http://127.0.0.1:41937';
   const localDev = isLocalBridgeUrl(targetTunnelUrl);
   const ent = getEntitlements(settings.auth, { localDev });
   const requestedMode = cfgPermissionMode.value;
-  const requestedTunnel = cfgTunnelEnabled.checked;
 
-  if (
-    (requestedMode === 'auto' && !ent.canUseAutonomousMode) ||
-    (requestedTunnel && !ent.canUseCliTunnel)
-  ) {
-    saveStatus.textContent = 'Sign in & activate Pro for Autonomous mode or remote CLI Tunnel.';
+  if (requestedMode === 'auto' && !ent.canUseAutonomousMode) {
+    saveStatus.textContent = 'Sign in & activate Pro for Autonomous mode.';
     openAuthModal('login');
     return;
   }
@@ -1006,20 +1339,13 @@ saveSettingsBtn.addEventListener('click', async () => {
     permissionMode: requestedMode,
     trustedInput: cfgTrustedInput.checked,
     showAgentCursor: cfgShowAgentCursor.checked,
-    agentTabPlacement: document.getElementById('cfgAgentWindow').value,
-    onSessionEnd: document.getElementById('cfgOnSessionEnd').value,
     maxSteps: Math.max(1, Math.min(ent.maxSteps, Number(cfgMaxSteps.value) || 15)),
     systemPrompt: cfgSystemPrompt.value.trim(),
-    tunnel: {
-      enabled: requestedTunnel,
-      url: targetTunnelUrl,
-      token: cfgTunnelToken.value.trim(),
-    },
   });
   renderProviderDropdowns();
   saveStatus.textContent = 'Saved!';
   setTimeout(() => {
-    refreshTunnelStatusBadge();
+    refreshLiveStatus();
     closeSettingsModal();
   }, 300);
 });
@@ -1151,10 +1477,13 @@ composerForm.addEventListener('submit', (e) => {
   handleSendPrompt(promptInput.value);
 });
 
-// Stop pressed on the page overlay ends the side-panel run too.
+// Stop pressed on the page overlay ends the side-panel run too; live status updates repaint immediately.
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.target === 'TABSOCKET_PANEL' && message.type === 'AGENT_STOPPED') {
     abortController?.abort();
+    refreshLiveStatus();
+  } else if (message?.target === 'TABSOCKET_PANEL' && message.type === 'LIVE_STATUS_CHANGED') {
+    applyLiveStatusUI(message.status);
   }
   return false;
 });
@@ -1182,12 +1511,67 @@ document.querySelectorAll('.starter-btn').forEach((btn) => {
   });
 });
 
-// Keep active tab label fresh as the user switches/navigates tabs
+// Keep active tab label & live privacy status fresh as the user switches/navigates tabs.
+// Never auto-attach or glow new tabs you switch to — only the single tab you opened TabSocket on
+// (or explicitly clicked "Share tab" / "Switch here" on) is attached.
 if (typeof chrome !== 'undefined' && chrome.tabs) {
-  chrome.tabs.onActivated?.addListener(() => refreshActiveTab());
-  chrome.tabs.onUpdated?.addListener((_id, info) => {
-    if (info.status === 'complete' || info.title) refreshActiveTab();
+  chrome.tabs.onActivated?.addListener(() => {
+    refreshActiveTab();
+    refreshLiveStatus();
   });
+  chrome.tabs.onUpdated?.addListener((_tabId, info) => {
+    if (info.status === 'complete' || info.title || info.url) {
+      refreshActiveTab();
+      refreshLiveStatus();
+    }
+  });
+}
+
+// Persistent runtime port so the service worker knows which tab owns this per-tab Side Panel
+let panelPort = null;
+let boundPanelTab = null;
+let panelUnloading = false;
+
+function sendPanelBind() {
+  if (!panelPort || !boundPanelTab) return;
+  try {
+    panelPort.postMessage({
+      type: 'PANEL_BIND',
+      tabId: boundPanelTab.tabId,
+      windowId: boundPanelTab.windowId,
+    });
+  } catch {
+    // ignore
+  }
+}
+
+function connectPanelPort() {
+  if (panelUnloading || typeof chrome === 'undefined' || !chrome.runtime?.connect) return;
+  try {
+    panelPort = chrome.runtime.connect({ name: 'tabsocket-panel' });
+    sendPanelBind();
+    panelPort.onDisconnect?.addListener(() => {
+      panelPort = null;
+      // Reconnect if the MV3 service worker went idle and restarted while this panel stayed open.
+      if (!panelUnloading) {
+        setTimeout(connectPanelPort, 250);
+      }
+    });
+  } catch {
+    panelPort = null;
+  }
+}
+
+window.addEventListener?.('pagehide', () => {
+  panelUnloading = true;
+});
+
+connectPanelPort();
+
+function bindPanelToTab(tab) {
+  if (boundPanelTab || typeof tab?.id !== 'number') return;
+  boundPanelTab = { tabId: tab.id, windowId: tab.windowId };
+  sendPanelBind();
 }
 
 // Sync browser light/dark theme to the toolbar action icon
@@ -1212,6 +1596,8 @@ async function init() {
   renderProviderDropdowns();
   renderAccountUI();
   await refreshActiveTab();
+  await autoAttachCurrentTab();
+  await refreshLiveStatus();
   if (settings.activeProvider === 'openrouter') {
     void refreshOpenRouterModels();
   }
@@ -1306,5 +1692,8 @@ document.getElementById('cfgMcpDefault')?.addEventListener('change', async (e) =
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes[SITE_RULES_KEY]) renderSiteRules();
+  if (area === 'local' && changes[SITE_RULES_KEY]) {
+    renderSiteRules();
+    refreshLiveStatus();
+  }
 });

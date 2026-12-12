@@ -27,11 +27,13 @@ test('MCP tools/list carries annotations matching tool categories', async () => 
   const res = await handle({ jsonrpc: '2.0', id: 1, method: 'tools/list' });
   const byName = Object.fromEntries(res.result.tools.map((t) => [t.name, t]));
   for (const name of ['browser_find', 'browser_form_input', 'browser_computer', 'browser_get_page_text',
-    'browser_javascript_exec', 'browser_read_console', 'browser_read_network', 'browser_tabs_create']) {
+    'browser_javascript_exec', 'browser_read_console', 'browser_read_network', 'browser_tabs_create', 'browser_close_tab']) {
     assert.ok(byName[name], `${name} missing`);
   }
   assert.equal(byName.browser_read_page.annotations.readOnlyHint, true);
   assert.equal(byName.browser_click_element.annotations.readOnlyHint, false);
+  assert.equal(byName.browser_close_tab.annotations.readOnlyHint, false);
+  assert.equal(byName.browser_close_tab.annotations.destructiveHint, true);
   assert.equal(byName.browser_javascript_exec.annotations.destructiveHint, true);
 });
 
@@ -108,6 +110,8 @@ test('approval categories: computer screenshot is read-only, clicks and JS need 
   assert.equal(needsUserApproval('find', 'safe_auto', {}), false);
   assert.equal(needsUserApproval('javascript_exec', 'safe_auto', {}), true);
   assert.equal(needsUserApproval('javascript_exec', 'auto', {}), false);
+  assert.equal(needsUserApproval('close_tab', 'safe_auto', {}), true);
+  assert.equal(needsUserApproval('close_tab', 'auto', {}), false);
   assert.equal(needsUserApproval('unknown_tool', 'safe_auto', {}), true);
 });
 

@@ -17,6 +17,10 @@
             <span class="brand-name">TabSocket</span>
           </div>
           <div class="header-actions">
+            <button id="cliStatusBtn" class="cli-pill off" title="Connect or manage external CLI / MCP agents">
+              <span class="cli-pill-dot" id="cliStatusDot"></span>
+              <span id="cliStatusLabel">CLI</span>
+            </button>
             <button id="accountBtn" class="account-pill" title="Account & License">Sign In</button>
             <button id="newChatBtn" class="icon-btn" title="New chat" aria-label="New chat">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -53,6 +57,18 @@
             Snap
           </button>
           <button id="modeBadge" class="chip-btn mode-chip" title="Click to change permission mode"></button>
+        </div>
+      </div>
+
+      <!-- Live AI Activity & Privacy Strip -->
+      <div id="privacyStrip" class="privacy-strip hidden" role="status" aria-live="polite">
+        <div class="privacy-strip-main">
+          <span id="privacyStripDot" class="privacy-dot"></span>
+          <span id="privacyStripText" class="privacy-text"></span>
+        </div>
+        <div class="privacy-strip-actions">
+          <button id="privacyStopBtn" type="button" class="privacy-stop-btn hidden">Stop</button>
+          <button id="privacyManageBtn" type="button" class="privacy-link-btn hidden">CLI</button>
         </div>
       </div>
 
@@ -135,7 +151,7 @@
             <div id="openRouterOAuthBox" class="oauth-box hidden">
               <div class="oauth-box-text">
                 <strong>1-Click Connect with OpenRouter</strong>
-                <span>Sign in with OAuth PKCE to access Gemini, OpenAI, and Claude without copying a key.</span>
+                <span>Sign in with OAuth PKCE to access Gemini, OpenAI, Anthropic, and 300+ models without copying a key.</span>
               </div>
               <button id="openRouterOAuthBtn" type="button" class="primary-btn">Connect OpenRouter</button>
             </div>
@@ -167,7 +183,7 @@
 
             <div class="field">
               <label for="cfgCustomModel">Custom Model ID <span class="muted">(optional, overrides preset)</span></label>
-              <input id="cfgCustomModel" type="text" placeholder="e.g. google/gemini-4-neon or anthropic/claude-sonnet-5" />
+              <input id="cfgCustomModel" type="text" placeholder="e.g. google/gemini-4-neon or openai/gpt-5" />
             </div>
 
             <div class="field">
@@ -197,7 +213,7 @@
 
             <div class="field-label-row">
               <label for="cfgShowAgentCursor">
-                Show agent cursor &amp; live glow <span class="muted">(a visible pointer and a glowing page border with a Stop button while the agent works)</span>
+                Show moving AI cursor <span class="muted">(privacy glow border &amp; Stop button always appear while AI is active)</span>
               </label>
               <input id="cfgShowAgentCursor" type="checkbox" checked />
             </div>
@@ -218,49 +234,12 @@
           <hr class="divider" />
 
           <section class="settings-section">
-            <div class="field-label-row">
-              <label for="cfgTunnelEnabled">
-                CLI / MCP Tunnel <span id="tunnelStatusBadge" class="tunnel-pill off">Off</span>
-              </label>
-              <input id="cfgTunnelEnabled" type="checkbox" />
-            </div>
-
-            <div class="field">
-              <label for="cfgTunnelUrl">Bridge URL</label>
-              <input id="cfgTunnelUrl" type="url" placeholder="http://127.0.0.1:41937" />
-            </div>
-
-            <div class="field">
-              <div class="field-label-row">
-                <label for="cfgTunnelToken">Pairing Token <span class="muted">(TABSOCKET_BRIDGE_TOKEN)</span></label>
-                <button id="genTunnelTokenBtn" type="button" class="text-btn">Generate</button>
+            <div class="oauth-box">
+              <div class="oauth-box-text">
+                <strong>CLI / MCP Tunnel <span id="tunnelStatusBadge" class="tunnel-pill off">Off</span></strong>
+                <span>Connect external MCP coding agents &amp; CLIs with one terminal command.</span>
               </div>
-              <input id="cfgTunnelToken" type="text" autocomplete="off" spellcheck="false" placeholder="Shared secret token" />
-            </div>
-
-            <div class="tunnel-copy-row">
-              <button id="copyStdMcpBtn" type="button" class="text-btn">Copy Antigravity / Cursor MCP</button>
-              <button id="copyOpenCodeMcpBtn" type="button" class="text-btn">Copy OpenCode MCP</button>
-              <button id="copyClaudeMcpBtn" type="button" class="text-btn">Copy Claude Code command</button>
-              <button id="copyCodexMcpBtn" type="button" class="text-btn">Copy Codex CLI TOML</button>
-            </div>
-
-            <div class="field-inline">
-              <div class="field">
-                <label for="cfgAgentWindow">Agent tabs open in</label>
-                <select id="cfgAgentWindow">
-                  <option value="current">A tab group in my current window (recommended)</option>
-                  <option value="separate">A separate background window</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="cfgOnSessionEnd">When an agent session ends</label>
-                <select id="cfgOnSessionEnd">
-                  <option value="ungroup">Ungroup its tabs (keep them open)</option>
-                  <option value="close">Close its tabs</option>
-                  <option value="keep">Keep the tab group</option>
-                </select>
-              </div>
+              <button id="openCliFromSettingsBtn" type="button" class="primary-btn">Connect CLI</button>
             </div>
           </section>
 
@@ -270,15 +249,15 @@
             <div class="field">
               <label>Site permissions <span class="muted">(your rules, stored only in this browser; changes apply immediately)</span></label>
               <div class="field">
-                <label for="cfgMcpDefault">Sites without a rule, for external agents (CLI / MCP)</label>
+                <label for="cfgMcpDefault">External agent access to Chrome (CLI / MCP)</label>
                 <select id="cfgMcpDefault">
-                  <option value="ask">Ask before actions (reading is automatic)</option>
-                  <option value="allow">Allow everything</option>
-                  <option value="read_only">Read-only</option>
-                  <option value="block">Block</option>
+                  <option value="ask">Ask once before allowing Chrome access</option>
+                  <option value="allow">Allowed (all sites except blocked / read-only rules)</option>
+                  <option value="read_only">Read-only (no clicks, typing or navigation)</option>
+                  <option value="block">Block all external agent access</option>
                 </select>
               </div>
-              <p class="muted site-note">localhost, 127.0.0.1, *.test and *.localhost are allowed unless you add a rule. The side panel uses its safety mode above, plus your read-only and block rules.</p>
+              <p class="muted site-note">External agents ask once before controlling Chrome. You can revoke access here at any time, or add per-site rules below. localhost, 127.0.0.1, *.test and *.localhost are allowed unless you add a rule.</p>
             </div>
             <div class="site-rule-add">
               <input id="siteRuleInput" type="text" placeholder="example.com or *.example.com" spellcheck="false" />
@@ -297,6 +276,86 @@
         <div class="modal-footer">
           <span id="saveStatus" class="save-status">Keys stay local in Chrome storage.</span>
           <button id="saveSettingsBtn" class="primary-btn">Save Settings</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Connect CLI / MCP Modal -->
+    <div id="cliModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="Connect CLI and MCP">
+      <div class="modal">
+        <div class="modal-header">
+          <h3>Connect CLI / MCP <span id="cliModalBadge" class="tunnel-pill off">Off</span></h3>
+          <button id="closeCliBtn" class="icon-btn" aria-label="Close CLI setup">&times;</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="cli-status-card">
+            <div class="cli-status-row">
+              <label class="cli-toggle-label" for="cliEnabledToggle">
+                <strong>Enable CLI / MCP Tunnel</strong>
+                <span class="muted" id="cliLiveSessionsText">Allow MCP agents on this machine to control tabs via TabSocket.</span>
+              </label>
+              <input id="cliEnabledToggle" type="checkbox" />
+            </div>
+            <button id="cliStopAllBtn" type="button" class="danger-outline-btn hidden">Stop active AI on all tabs</button>
+          </div>
+
+          <div class="cli-setup-card">
+            <div class="cli-setup-title">1-Command Auto Setup</div>
+            <p class="muted cli-setup-desc">
+              Auto-detects your installed MCP clients, merges TabSocket safely, and verifies the connection. Clicking copy enables and saves the tunnel automatically.
+            </p>
+            <code id="cliSetupPreview" class="cli-cmd-preview">npx -y tabsocket-mcp@latest setup --token …</code>
+            <button id="copySetupCmdBtn" type="button" class="primary-btn cli-primary-copy">Copy Setup Command</button>
+            <div id="cliCopyStatus" class="save-status"></div>
+          </div>
+
+          <details class="cli-advanced">
+            <summary>Manual config &amp; advanced options</summary>
+            <div class="settings-section cli-advanced-body">
+              <div class="tunnel-copy-row">
+                <button id="copyStdMcpBtn" type="button" class="text-btn">Copy MCP JSON</button>
+                <button id="copyTomlMcpBtn" type="button" class="text-btn">Copy TOML</button>
+                <button id="copyOpenCodeMcpBtn" type="button" class="text-btn">Copy OpenCode</button>
+              </div>
+
+              <div class="field">
+                <label for="cfgBrowserName">Browser name <span class="muted">(optional, for several profiles)</span></label>
+                <input id="cfgBrowserName" type="text" maxlength="48" autocomplete="off" placeholder="e.g. Work, Personal" />
+              </div>
+
+              <div class="field">
+                <div class="field-label-row">
+                  <label for="cfgTunnelToken">Pairing Token <span class="muted">(TABSOCKET_BRIDGE_TOKEN)</span></label>
+                  <button id="genTunnelTokenBtn" type="button" class="text-btn">Rotate</button>
+                </div>
+                <input id="cfgTunnelToken" type="text" autocomplete="off" spellcheck="false" placeholder="Shared secret token" />
+              </div>
+
+              <div class="field">
+                <label for="cfgTunnelUrl">Bridge URL</label>
+                <input id="cfgTunnelUrl" type="url" placeholder="http://127.0.0.1:41937" />
+              </div>
+
+              <div class="field-inline">
+                <div class="field">
+                  <label for="cfgAgentWindow">Agent tabs open in</label>
+                  <select id="cfgAgentWindow">
+                    <option value="current">A tab group in my current window (recommended)</option>
+                    <option value="separate">A separate background window</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="cfgOnSessionEnd">When an agent session ends</label>
+                  <select id="cfgOnSessionEnd">
+                    <option value="ungroup">Ungroup its tabs (keep them open)</option>
+                    <option value="close">Close its tabs</option>
+                    <option value="keep">Keep the tab group</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </details>
         </div>
       </div>
     </div>

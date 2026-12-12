@@ -3,6 +3,8 @@
  * (supports native tool calling, vision, and custom OpenAI-compatible base URLs).
  */
 
+import { apiError, isEventStream, readSSE } from './http.js';
+
 export function toOpenAITools(tools) {
   if (!tools?.length) return undefined;
   return tools.map((tool) => ({
@@ -149,6 +151,42 @@ export function parseOpenAIResponse(data) {
   };
 }
 
+/** Rebuilds a chat completion from streamed chunks. */
+export async function readOpenAIStream(res, { onTextDelta } = {}) {
+  const message = { content: '', tool_calls: [] };
+  let usage;
+  let sawChoice = false;
+  for await (const chunk of readSSE(res)) {
+    if (chunk.error) {
+      const err = new Error(`Provider stream error: ${chunk.error.message || JSON.stringify(chunk.error)}`);
+      err.status = Number(chunk.error.code) || 500;
+      throw err;
+    }
+    if (chunk.usage) usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) continue;
+    sawChoice = true;
+    const delta = choice.delta || {};
+    if (typeof delta.content === 'string' && delta.content) {
+      message.content += delta.content;
+      onTextDelta?.(delta.content);
+    }
+    for (const tc of delta.tool_calls || []) {
+      const slot = (message.tool_calls[tc.index ?? 0] ||= { id: '', function: { name: '', arguments: '' } });
+      if (tc.id) slot.id = tc.id;
+      if (tc.function?.name) slot.function.name += tc.function.name;
+      if (tc.function?.arguments) slot.function.arguments += tc.function.arguments;
+    }
+  }
+  if (!sawChoice) {
+    const err = new Error('Provider stream ended without a reply.');
+    err.status = 503;
+    throw err;
+  }
+  message.tool_calls = message.tool_calls.filter(Boolean);
+  return { choices: [{ message }], usage };
+}
+
 export async function callOpenAICompatible({
   providerName = 'OpenAI',
   apiKey,
@@ -159,14 +197,17 @@ export async function callOpenAICompatible({
   tools,
   extraHeaders = {},
   signal,
+  onTextDelta,
   fetchImpl = fetch,
 }) {
   if (!apiKey) throw new Error(`${providerName} API key is not configured.`);
 
   const url = `${baseUrl}/chat/completions`;
+  const stream = typeof onTextDelta === 'function';
   const body = {
     model,
     messages: toOpenAIMessages(systemPrompt, messages),
+    ...(stream ? { stream: true, stream_options: { include_usage: true } } : {}),
   };
 
   const openAiTools = toOpenAITools(tools);
@@ -187,17 +228,9 @@ export async function callOpenAICompatible({
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    let detail = errText;
-    try {
-      const parsed = JSON.parse(errText);
-      detail = parsed?.error?.message || errText;
-    } catch {
-      // keep raw
-    }
-    throw new Error(`${providerName} API error (${res.status}): ${detail}`);
+    throw apiError(providerName, res, await res.text().catch(() => ''));
   }
 
-  const data = await res.json();
+  const data = stream && isEventStream(res) ? await readOpenAIStream(res, { onTextDelta }) : await res.json();
   return parseOpenAIResponse(data);
 }

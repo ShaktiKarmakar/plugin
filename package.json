@@ -1,10 +1,10 @@
 {
   "name": "tabsocket-mcp",
-  "version": "0.3.3",
-  "description": "TabSocket MCP bridge: lets Claude Code, Codex, Cursor and other MCP clients drive your real Chrome through the TabSocket extension",
+  "version": "0.4.1",
+  "description": "TabSocket MCP bridge: lets any MCP-compatible coding agent or CLI control your real Chrome through the TabSocket extension",
   "type": "module",
   "bin": {
-    "tabsocket-mcp": "./bridge/mcp-server.js"
+    "tabsocket-mcp": "bridge/mcp-server.js"
   },
   "files": [
     "bridge/mcp-server.js",
@@ -16,10 +16,11 @@
   },
   "keywords": [
     "mcp",
+    "mcp-server",
     "chrome",
     "browser",
     "automation",
-    "claude",
+    "ai",
     "agent"
   ],
   "license": "UNLICENSED",

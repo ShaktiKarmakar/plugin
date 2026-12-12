@@ -118,6 +118,10 @@ function onEvent(source, method, params) {
       entry.status = params.response?.status;
       entry.mimeType = params.response?.mimeType;
     }
+  } else if (method === 'Page.javascriptDialogOpening') {
+    onDialogOpening(tabId, params);
+  } else if (method === 'Page.javascriptDialogClosed') {
+    openDialogs.delete(tabId);
   } else if (method === 'Network.loadingFailed') {
     inflight.get(tabId)?.delete(params.requestId);
     const entry = networkBuffers.get(tabId)?.get(params.requestId);
@@ -125,6 +129,81 @@ function onEvent(source, method, params) {
       entry.failed = params.canceled ? 'canceled' : params.errorText || 'failed';
     }
   }
+}
+
+// ------------------------------------------------------------------ JavaScript dialogs
+// alert / confirm / prompt freeze the page until answered, so a tool call would hang. With the
+// debugger attached we see them open: they are held for the agent to answer. "Leave site?"
+// prompts are answered at once: stay, unless the navigation was asked for with force.
+
+const openDialogs = new Map(); // tabId -> { type, message, default_text? }
+const dialogWaiters = new Map(); // tabId -> Set<fn>
+const unloadAllowedUntil = new Map(); // tabId -> timestamp
+const unloadNotes = new Map(); // tabId -> message
+
+function onDialogOpening(tabId, params) {
+  if (params.type === 'beforeunload') {
+    const accept = (unloadAllowedUntil.get(tabId) || 0) > Date.now();
+    chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', { accept }).catch(() => {});
+    if (!accept) {
+      unloadNotes.set(
+        tabId,
+        'The page asked to confirm leaving (it may have unsaved changes), so the navigation was cancelled. Use navigate with force: true to leave anyway.'
+      );
+    }
+    return;
+  }
+  const info = {
+    type: params.type,
+    message: String(params.message || '').slice(0, 500),
+    ...(params.type === 'prompt' ? { default_text: String(params.defaultPrompt || '') } : {}),
+  };
+  openDialogs.set(tabId, info);
+  for (const fn of dialogWaiters.get(tabId) || []) fn(info);
+}
+
+/** The dialog currently blocking this tab, if we know of one. */
+export function pendingDialog(tabId) {
+  return openDialogs.get(tabId) || null;
+}
+
+/** Call fn when a dialog opens on the tab. Returns an unsubscribe function. */
+export function onDialog(tabId, fn) {
+  let set = dialogWaiters.get(tabId);
+  if (!set) dialogWaiters.set(tabId, (set = new Set()));
+  set.add(fn);
+  return () => {
+    set.delete(fn);
+    if (!set.size) dialogWaiters.delete(tabId);
+  };
+}
+
+export async function answerDialog(tabId, { accept = true, text } = {}) {
+  const info = openDialogs.get(tabId);
+  if (!info) return null;
+  await chrome.debugger.sendCommand({ tabId }, 'Page.handleJavaScriptDialog', {
+    accept: Boolean(accept),
+    ...(info.type === 'prompt' && text !== undefined ? { promptText: String(text) } : {}),
+  });
+  openDialogs.delete(tabId);
+  return info;
+}
+
+/** For the next few seconds, let this tab leave a page that asks "Leave site?". */
+export function allowUnload(tabId, ms = 15000) {
+  unloadAllowedUntil.set(tabId, Date.now() + ms);
+}
+
+export function takeUnloadNote(tabId) {
+  const note = unloadNotes.get(tabId) || null;
+  unloadNotes.delete(tabId);
+  return note;
+}
+
+function forgetDialogs(tabId) {
+  openDialogs.delete(tabId);
+  unloadAllowedUntil.delete(tabId);
+  unloadNotes.delete(tabId);
 }
 
 let listenersInstalled = false;
@@ -136,30 +215,76 @@ function installListeners() {
     if (source.tabId !== undefined) {
       attached.delete(source.tabId);
       inflight.delete(source.tabId);
+      forgetDialogs(source.tabId);
+      persistAttached();
     }
   });
   chrome.tabs?.onRemoved?.addListener((tabId) => {
-    attached.delete(tabId);
+    if (attached.delete(tabId)) persistAttached();
+    forgetDialogs(tabId);
     consoleBuffers.delete(tabId);
     networkBuffers.delete(tabId);
     inflight.delete(tabId);
   });
-  setInterval(() => {
-    const now = Date.now();
-    for (const [tabId, info] of attached) {
-      if (now - info.lastUsed > IDLE_DETACH_MS) {
-        attached.delete(tabId);
-        chrome.debugger.detach({ tabId }).catch(() => {});
-      }
-    }
-  }, 60 * 1000);
+}
+
+// ------------------------------------------------------------------ surviving service-worker restarts
+// A debugger session outlives the service worker that opened it. The attached set is kept in
+// chrome.storage.session so the next worker can pick its tabs back up (and release idle ones);
+// otherwise the "started debugging" bar would stay until the tab closed.
+
+const ATTACHED_KEY = 'tabsocket_cdp_attached_v1';
+let persistTimer = null;
+
+function persistAttached() {
+  if (persistTimer || !chrome.storage?.session) return;
+  persistTimer = setTimeout(() => {
+    persistTimer = null;
+    const data = Object.fromEntries([...attached].map(([tabId, info]) => [tabId, info.lastUsed]));
+    chrome.storage.session.set({ [ATTACHED_KEY]: data }).catch(() => {});
+  }, 250);
+}
+
+function touch(tabId) {
+  const info = attached.get(tabId);
+  if (!info) return;
+  const now = Date.now();
+  if (now - info.lastUsed > 15000) persistAttached();
+  info.lastUsed = now;
+}
+
+async function hydrate() {
+  if (!isCdpAvailable() || !chrome.storage?.session) return;
+  installListeners();
+  const stored = (await chrome.storage.session.get(ATTACHED_KEY).catch(() => ({})))?.[ATTACHED_KEY] || {};
+  const ids = Object.keys(stored);
+  if (!ids.length) return;
+  const targets = await chrome.debugger.getTargets().catch(() => []);
+  const stillAttached = new Set(targets.filter((t) => t.attached && t.tabId !== undefined).map((t) => t.tabId));
+  for (const id of ids) {
+    const tabId = Number(id);
+    if (stillAttached.has(tabId) && !attached.has(tabId)) attached.set(tabId, { lastUsed: Number(stored[id]) || 0 });
+  }
+  persistAttached();
+}
+
+/** Settles once the attached set from the previous worker (if any) has been restored. */
+export const ready = hydrate().catch(() => {});
+
+/** Detach tabs the agent has not touched for a while. Called from the keep-alive alarm. */
+export async function sweepIdle(now = Date.now()) {
+  await ready;
+  for (const [tabId, info] of attached) {
+    if (now - info.lastUsed > IDLE_DETACH_MS) detach(tabId);
+  }
 }
 
 export async function attach(tabId) {
   if (!isCdpAvailable()) throw new Error('chrome.debugger is not available.');
   installListeners();
+  await ready;
   if (attached.has(tabId)) {
-    attached.get(tabId).lastUsed = Date.now();
+    touch(tabId);
     return;
   }
   if (attaching.has(tabId)) return attaching.get(tabId);
@@ -172,6 +297,7 @@ export async function attach(tabId) {
       if (!/already attached/i.test(err?.message || '')) throw err;
     }
     attached.set(tabId, { lastUsed: Date.now() });
+    persistAttached();
     const target = { tabId };
     await Promise.allSettled([
       chrome.debugger.sendCommand(target, 'Runtime.enable'),
@@ -190,15 +316,45 @@ export async function attach(tabId) {
   }
 }
 
+const SLOW_CDP_METHODS = new Set(['Runtime.evaluate', 'Page.printToPDF', 'Page.captureScreenshot']);
+
+function sendCommandWithTimeout(target, method, params, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`CDP ${method} timed out after ${Math.round(timeoutMs / 1000)}s (tab may be throttled or frozen).`));
+    }, timeoutMs);
+    chrome.debugger.sendCommand(target, method, params).then(
+      (res) => {
+        clearTimeout(timer);
+        resolve(res);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 export async function send(tabId, method, params = {}) {
   await attach(tabId);
-  attached.get(tabId).lastUsed = Date.now();
-  return chrome.debugger.sendCommand({ tabId }, method, params);
+  touch(tabId);
+  const timeoutMs = SLOW_CDP_METHODS.has(method) ? 30000 : 12000;
+  try {
+    return await sendCommandWithTimeout({ tabId }, method, params, timeoutMs);
+  } catch (err) {
+    // The session was dropped behind our back (DevTools opened, target swapped): attach once more.
+    if (!/not attached|detached while handling/i.test(err?.message || '')) throw err;
+    attached.delete(tabId);
+    await attach(tabId);
+    return sendCommandWithTimeout({ tabId }, method, params, timeoutMs);
+  }
 }
 
 export function detach(tabId) {
   if (!attached.has(tabId)) return;
   attached.delete(tabId);
+  persistAttached();
   chrome.debugger.detach({ tabId }).catch(() => {});
 }
 
@@ -207,6 +363,7 @@ export function detachAll() {
     chrome.debugger.detach({ tabId }).catch(() => {});
   }
   attached.clear();
+  persistAttached();
 }
 
 // ------------------------------------------------------------------ keyboard

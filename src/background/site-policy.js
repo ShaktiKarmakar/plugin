@@ -48,12 +48,15 @@ export function hostOf(url) {
   }
 }
 
-/** Loopback and reserved local-development names are trusted by default. */
+/**
+ * Loopback and reserved local-development names are trusted by default. ".local" and
+ * ".internal" are not: those are real machines on home and company networks.
+ */
 export function isLocalDevHost(host) {
   if (!host) return false;
   if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1') return true;
   if (/^127\.\d+\.\d+\.\d+$/.test(host)) return true;
-  return /\.(localhost|test|local|internal|lndo\.site|ddev\.site)$/.test(host);
+  return /\.(localhost|test|lndo\.site|ddev\.site)$/.test(host);
 }
 
 /**

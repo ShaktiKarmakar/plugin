@@ -2,6 +2,8 @@
  * Google Gemini API adapter (generateContent with native function calling + vision).
  */
 
+import { apiError } from './http.js';
+
 function stripAdditionalProperties(schema) {
   if (!schema || typeof schema !== 'object') return schema;
   if (Array.isArray(schema)) return schema.map(stripAdditionalProperties);
@@ -199,15 +201,7 @@ export async function callGemini({
   });
 
   if (!res.ok) {
-    const errText = await res.text().catch(() => '');
-    let detail = errText;
-    try {
-      const parsed = JSON.parse(errText);
-      detail = parsed?.error?.message || errText;
-    } catch {
-      // keep raw text
-    }
-    throw new Error(`Gemini API error (${res.status}): ${detail}`);
+    throw apiError('Gemini', res, await res.text().catch(() => ''));
   }
 
   const data = await res.json();

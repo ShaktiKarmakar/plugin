@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "TabSocket — Multi-Model Browser Agent & MCP",
   "short_name": "TabSocket",
-  "version": "0.3.0",
-  "description": "Multi-model AI browser agent (Gemini, OpenAI, OpenRouter, Claude) with an MCP bridge so coding CLIs can drive your browser.",
+  "version": "0.4.1",
+  "description": "Multi-model AI browser agent (Gemini, OpenAI, OpenRouter, Anthropic) with an MCP bridge so coding CLIs can drive your browser.",
   "permissions": [
     "sidePanel",
     "activeTab",
@@ -14,7 +14,8 @@
     "debugger",
     "tabGroups",
     "alarms",
-    "downloads"
+    "downloads",
+    "webNavigation"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -37,9 +38,6 @@
   "background": {
     "service_worker": "src/background/service_worker.js",
     "type": "module"
-  },
-  "side_panel": {
-    "default_path": "sidepanel/index.html"
   },
   "web_accessible_resources": [
     {

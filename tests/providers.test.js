@@ -23,7 +23,8 @@ test('manifest.json is valid Manifest V3 with required fields and icon files', (
   assert.ok(manifest.permissions.includes('sidePanel'));
   assert.ok(manifest.permissions.includes('scripting'));
   assert.ok(manifest.permissions.includes('storage'));
-  assert.equal(manifest.side_panel.default_path, 'sidepanel/index.html');
+  assert.equal(manifest.side_panel, undefined, 'side_panel must be omitted so Chrome keeps panels per-tab');
+  assert.ok(fs.existsSync(path.resolve(process.cwd(), 'sidepanel/index.html')), 'Missing sidepanel/index.html');
 
   for (const iconPath of Object.values(manifest.icons)) {
     assert.ok(fs.existsSync(path.resolve(process.cwd(), iconPath)), `Missing icon: ${iconPath}`);

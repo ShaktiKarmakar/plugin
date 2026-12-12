@@ -8,6 +8,11 @@ export const DEPRECATED_MODEL_MIGRATIONS = {
     'google/gemini-2.5-flash': 'openrouter/auto',
     'google/gemini-2.5-pro': 'google/gemini-4-neon',
   },
+  anthropic: {
+    'claude-sonnet-4-20250514': 'claude-sonnet-5-5',
+    'claude-3-7-sonnet-latest': 'claude-sonnet-5-5',
+    'claude-3-5-haiku-latest': 'claude-haiku-5-5',
+  },
 };
 
 export function migrateProviderModel(providerId, modelId) {
@@ -80,14 +85,15 @@ export const PROVIDERS = {
     id: 'anthropic',
     name: 'Anthropic',
     defaultBaseUrl: 'https://api.anthropic.com/v1',
-    defaultModel: 'claude-sonnet-4-20250514',
+    defaultModel: 'claude-opus-5-5',
     models: [
-      { id: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4' },
-      { id: 'claude-3-7-sonnet-latest', label: 'Claude 3.7 Sonnet' },
-      { id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku' },
+      { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (Recommended)' },
+      { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (Fast)' },
+      { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (Cheapest)' },
+      { id: 'claude-fable-5-2', label: 'Claude Fable 5.2 (Most capable)' },
     ],
     apiKeyPlaceholder: 'sk-ant-...',
-    keyHelpUrl: 'https://console.anthropic.com/settings/keys',
+    keyHelpUrl: 'https://platform.claude.com/settings/keys',
   },
 };
 
@@ -109,7 +115,8 @@ export const DEFAULT_SETTINGS = {
   tunnel: {
     enabled: false,
     url: 'http://127.0.0.1:41937',
-    token: 'tabsocket-dev-token',
+    token: '', // generated per install (service worker onInstalled, or Generate in Settings)
+    browserName: '', // shown to CLIs when several browsers/profiles are connected
   },
   providers: {
     tabsocket: {

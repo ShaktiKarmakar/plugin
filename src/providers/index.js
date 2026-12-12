@@ -5,16 +5,56 @@ import { callAnthropic } from './anthropic.js';
 
 export { PROVIDERS, DEFAULT_SETTINGS, getEffectiveBaseUrl, getEffectiveModel } from './config.js';
 
+const RETRY_STATUS = new Set([408, 409, 429, 500, 502, 503, 504, 529]);
+const MAX_RETRIES = 3;
+
+function retryable(err) {
+  if (err?.name === 'AbortError') return false;
+  if (typeof err?.status === 'number') return RETRY_STATUS.has(err.status);
+  return err instanceof TypeError; // fetch network failure
+}
+
+const pause = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException('Aborted by user', 'AbortError'));
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener('abort', () => { clearTimeout(timer); reject(new DOMException('Aborted by user', 'AbortError')); }, { once: true });
+  });
+
 /**
- * Unified entry point to invoke whichever provider is currently selected.
+ * Calls the selected provider, retrying rate limits, overload and network failures with backoff.
+ * onTextDelta turns on streaming where the provider supports it; onStreamReset tells the caller
+ * to discard text streamed by an attempt that then failed.
  */
-export async function callLLM({
+export async function callLLM({ onTextDelta, onStreamReset, onRetry, retryDelayMs = 1000, ...request }) {
+  for (let attempt = 0; ; attempt++) {
+    let streamed = false;
+    const delta = onTextDelta
+      ? (text) => {
+          streamed = true;
+          onTextDelta(text);
+        }
+      : undefined;
+    try {
+      return await callProvider({ ...request, onTextDelta: delta });
+    } catch (err) {
+      if (attempt >= MAX_RETRIES || !retryable(err) || request.signal?.aborted) throw err;
+      if (streamed) onStreamReset?.();
+      const wait = Math.min(err.retryAfterMs || retryDelayMs * 2 ** attempt, 30000);
+      onRetry?.({ attempt: attempt + 1, waitMs: wait, error: err });
+      await pause(wait, request.signal);
+    }
+  }
+}
+
+async function callProvider({
   settings,
   providerId = settings.activeProvider,
   systemPrompt,
   messages,
   tools,
   signal,
+  onTextDelta,
   fetchImpl = fetch,
 }) {
   const providerCfg = settings.providers?.[providerId];
@@ -66,6 +106,7 @@ export async function callLLM({
     case 'openai':
       return callOpenAICompatible({
         providerName: 'OpenAI',
+        onTextDelta,
         apiKey,
         baseUrl,
         model,
@@ -79,6 +120,7 @@ export async function callLLM({
     case 'openrouter':
       return callOpenAICompatible({
         providerName: 'OpenRouter',
+        onTextDelta,
         apiKey,
         baseUrl,
         model,
@@ -95,6 +137,7 @@ export async function callLLM({
 
     case 'anthropic':
       return callAnthropic({
+        onTextDelta,
         apiKey,
         baseUrl,
         model,

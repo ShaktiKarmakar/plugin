@@ -108,6 +108,71 @@ body {
   color: #86efac;
 }
 
+.cli-pill {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: border-color 0.15s, background 0.15s, color 0.15s, box-shadow 0.2s;
+}
+
+.cli-pill:hover {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--surface-3);
+}
+
+.cli-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.cli-pill.waiting {
+  border-color: rgba(245, 158, 11, 0.5);
+  color: #fcd34d;
+}
+
+.cli-pill.waiting .cli-pill-dot {
+  background: var(--warning);
+}
+
+.cli-pill.connected {
+  border-color: rgba(34, 197, 94, 0.55);
+  background: rgba(34, 197, 94, 0.12);
+  color: #86efac;
+}
+
+.cli-pill.connected .cli-pill-dot {
+  background: var(--success);
+}
+
+.cli-pill.live {
+  border-color: rgba(34, 211, 238, 0.75);
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.18), rgba(99, 102, 241, 0.24));
+  color: #e0f2fe;
+  box-shadow: 0 0 12px rgba(34, 211, 238, 0.28);
+}
+
+.cli-pill.live .cli-pill-dot {
+  background: #22d3ee;
+  animation: cliPulse 1.2s ease-in-out infinite;
+}
+
+@keyframes cliPulse {
+  0%, 100% { opacity: 0.55; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+
 .auth-mode-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
@@ -315,6 +380,111 @@ body {
 
 .mode-chip {
   color: #a5b4fc;
+}
+
+/* Live AI Activity & Privacy Strip */
+.privacy-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  transition: background 0.2s, border-color 0.2s, box-shadow 0.2s;
+}
+
+.privacy-strip.live {
+  background: linear-gradient(90deg, rgba(34, 211, 238, 0.14), rgba(99, 102, 241, 0.2));
+  border-bottom-color: rgba(34, 211, 238, 0.55);
+  box-shadow: inset 0 0 14px rgba(34, 211, 238, 0.16);
+  color: #e0f2fe;
+}
+
+.privacy-strip.connected {
+  background: rgba(16, 185, 129, 0.08);
+  border-bottom-color: rgba(16, 185, 129, 0.28);
+  color: #a7f3d0;
+}
+
+.privacy-strip.blocked {
+  background: rgba(239, 68, 68, 0.1);
+  border-bottom-color: rgba(239, 68, 68, 0.35);
+  color: #fca5a5;
+}
+
+.privacy-strip-main {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.privacy-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.privacy-strip.live .privacy-dot {
+  background: linear-gradient(135deg, #22d3ee, #6366f1);
+  animation: cliPulse 1.2s ease-in-out infinite;
+}
+
+.privacy-strip.connected .privacy-dot {
+  background: var(--success);
+}
+
+.privacy-strip.blocked .privacy-dot {
+  background: var(--danger);
+}
+
+.privacy-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.privacy-strip-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.privacy-stop-btn {
+  background: var(--danger);
+  color: #fff;
+  border: none;
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.privacy-stop-btn:hover {
+  filter: brightness(1.1);
+}
+
+.privacy-link-btn {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  color: inherit;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 10.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.privacy-link-btn:hover {
+  border-color: var(--accent);
 }
 
 /* Banner */
@@ -858,6 +1028,88 @@ body {
 .tunnel-copy-row .text-btn {
   flex: 1;
   padding: 6px 8px;
+}
+
+/* Dedicated Connect CLI Modal */
+.cli-status-card,
+.cli-setup-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+}
+
+.cli-setup-card {
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.08), rgba(99, 102, 241, 0.14));
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.cli-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cli-toggle-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.cli-setup-title {
+  font-weight: 700;
+  font-size: 13px;
+}
+
+.cli-setup-desc {
+  margin: 0;
+  font-size: 11.5px;
+}
+
+.cli-cmd-preview {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 7px;
+  background: rgba(15, 17, 23, 0.75);
+  border: 1px solid var(--border);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11.5px;
+  color: #a5f3fc;
+  word-break: break-all;
+}
+
+.cli-primary-copy {
+  width: 100%;
+  padding: 8px 12px;
+}
+
+.cli-advanced {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 8px 10px;
+  background: rgba(15, 17, 23, 0.45);
+}
+
+.cli-advanced summary {
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.cli-advanced[open] summary {
+  color: var(--text);
+  margin-bottom: 10px;
+}
+
+.cli-advanced-body {
+  padding-top: 2px;
 }
 
 .credits-card {

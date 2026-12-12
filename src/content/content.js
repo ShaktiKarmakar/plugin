@@ -12,7 +12,13 @@
   if (window.__tabSocketInjected) return;
   window.__tabSocketInjected = true;
 
-  const REF_ATTR = 'data-tabsocket-ref';
+  // Refs are "ref_<tag>_<n>". The tag is random per document, so a ref issued on an earlier
+  // page (or another tab) can never resolve to an unrelated element here. Nothing is written
+  // into the page DOM: the WeakRef map in this isolated world is the only source of truth.
+  const DOC_TAG = Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) =>
+    String.fromCharCode(97 + (b % 26))
+  ).join('');
+  const PICK_ATTR = 'data-tabsocket-pick';
   let refSeq = 0;
   const refByEl = new WeakMap();
   const elByRef = new Map(); // number -> WeakRef<Element>
@@ -25,49 +31,64 @@
       n = ++refSeq;
       refByEl.set(el, n);
       elByRef.set(n, typeof WeakRef === 'function' ? new WeakRef(el) : { deref: () => el });
-      try {
-        el.setAttribute(REF_ATTR, String(n));
-      } catch {
-        // ignore exotic nodes
-      }
     }
-    return `ref_${n}`;
+    return `ref_${DOC_TAG}_${n}`;
   }
 
+  /** -> { n, stale }. Bare "ref_12" / 12 are accepted for this document only. */
   function parseRef(ref, elementId) {
     if (ref !== undefined && ref !== null && ref !== '') {
-      const m = String(ref).match(/(\d+)/);
-      return m ? Number(m[1]) : NaN;
+      const text = String(ref).trim();
+      const tagged = text.match(/^ref_([a-z]{3})_(\d+)$/);
+      if (tagged) return { n: Number(tagged[2]), stale: tagged[1] !== DOC_TAG };
+      const bare = text.match(/^(?:ref_)?(\d+)$/);
+      return { n: bare ? Number(bare[1]) : NaN, stale: false };
     }
-    if (elementId !== undefined && elementId !== null) return Number(elementId);
-    return NaN;
+    if (elementId !== undefined && elementId !== null) return { n: Number(elementId), stale: false };
+    return { n: NaN, stale: false };
   }
 
   function resolveRef(ref, elementId) {
-    const n = parseRef(ref, elementId);
-    if (!Number.isFinite(n)) return null;
+    const { n, stale } = parseRef(ref, elementId);
+    if (stale || !Number.isFinite(n)) return null;
     const el = elByRef.get(n)?.deref();
     if (el && el.isConnected) return el;
-    // Fallback: attribute lookup across open shadow roots
-    const selector = `[${REF_ATTR}="${n}"]`;
-    const queue = [document];
-    while (queue.length) {
-      const root = queue.shift();
-      const found = root.querySelector?.(selector);
-      if (found) return found;
-      for (const node of root.querySelectorAll ? root.querySelectorAll('*') : []) {
-        if (node.shadowRoot) queue.push(node.shadowRoot);
-      }
-    }
+    if (!el) elByRef.delete(n);
     return null;
+  }
+
+  function sweepRefs() {
+    for (const [n, weak] of elByRef) {
+      const el = weak.deref();
+      if (!el || !el.isConnected) elByRef.delete(n);
+    }
   }
 
   function missingRef(ref, elementId) {
     const label = ref || (elementId !== undefined ? `ref_${elementId}` : '(none)');
+    if (parseRef(ref, elementId).stale) {
+      return {
+        ok: false,
+        stale_ref: true,
+        error: `The page changed since ${label} was issued (navigation or reload). Call read_page or find again to get fresh refs.`,
+      };
+    }
     return {
       ok: false,
       error: `Element ${label} not found. It may have been removed; call read_page or find again to get fresh refs.`,
     };
+  }
+
+  /** Tags one element with a single-use token so the service worker can hand it to CDP. */
+  function markElement({ ref, element_id, token } = {}) {
+    const el = resolveRef(ref, element_id);
+    if (!el) return missingRef(ref, element_id);
+    if (typeof token !== 'string' || !/^[\w-]{16,64}$/.test(token)) return { ok: false, error: 'Bad token.' };
+    el.setAttribute(PICK_ATTR, token);
+    setTimeout(() => {
+      if (el.getAttribute(PICK_ATTR) === token) el.removeAttribute(PICK_ATTR);
+    }, 5000);
+    return { ok: true };
   }
 
   // ------------------------------------------------------------------ roles & names
@@ -221,14 +242,24 @@
 
   function isVisible(el) {
     if (!el || el.nodeType !== Node.ELEMENT_NODE) return false;
+    if (el.hidden) return false;
+    // Fast path: checkVisibility runs in native C++ without allocating a CSSStyleDeclaration.
+    // Only fall back to getComputedStyle when false, to rescue display: contents containers.
     if (typeof el.checkVisibility === 'function') {
-      if (!el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false;
-    } else {
+      if (el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
       const style = window.getComputedStyle(el);
-      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
-        return false;
-      }
+      return (
+        style.display === 'contents' &&
+        style.visibility !== 'hidden' &&
+        style.visibility !== 'collapse' &&
+        parseFloat(style.opacity) !== 0
+      );
     }
+    const style = window.getComputedStyle(el);
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse') {
+      return false;
+    }
+    if (parseFloat(style.opacity) === 0) return false;
     return true;
   }
 
@@ -291,9 +322,21 @@
     return cleanText(t, 160);
   }
 
+  /** Open or closed shadow root. Extensions may read closed roots; page scripts cannot. */
+  function shadowOf(el) {
+    if (el.shadowRoot) return el.shadowRoot;
+    try {
+      return chrome.dom?.openOrClosedShadowRoot?.(el) || null;
+    } catch {
+      return null;
+    }
+  }
+
   function childElements(el) {
     const kids = [];
-    if (el.shadowRoot) kids.push(...el.shadowRoot.children);
+    const shadow = shadowOf(el);
+    // Our own overlay and approval card are not page content.
+    if (shadow && el.tagName !== 'OMNI-AGENT-OVERLAY' && el.tagName !== 'TABSOCKET-APPROVAL') kids.push(...shadow.children);
     if (el.tagName === 'SLOT') {
       kids.push(...(el.assignedElements?.({ flatten: true }) || []));
     }
@@ -316,6 +359,7 @@
     const budget = Math.max(2000, Math.min(60000, Number(max_chars) || 20000));
     const interactiveOnly = filter === 'interactive';
 
+    sweepRefs();
     let root = document.body || document.documentElement;
     if (ref_id) {
       root = resolveRef(ref_id);
@@ -338,8 +382,10 @@
       return true;
     };
 
+    const maxRawDepth = Math.max(maxDepth * 4, 120);
+
     function walk(el, level, treeDepth) {
-      if (truncated || treeDepth > maxDepth) return;
+      if (truncated || level > maxDepth || treeDepth > maxRawDepth) return;
       if (SKIP_TAGS.has(el.tagName)) return;
       if (el.getAttribute?.('aria-hidden') === 'true') return;
       if (!isVisible(el)) return;
@@ -362,7 +408,7 @@
         // Generic clickable containers (tabindex/onclick divs) and composites are expanded.
         const simpleControl =
           role && INTERACTIVE_ROLES.has(role) && !['combobox', 'listbox', 'tree'].includes(role);
-        if (simpleControl && !el.shadowRoot && !el.querySelector?.('input,select,textarea,button')) {
+        if (simpleControl && !shadowOf(el) && !el.querySelector?.('input,select,textarea,button')) {
           return;
         }
       } else if (!interactiveOnly) {
@@ -401,6 +447,7 @@
         scrollY: Math.round(window.scrollY),
         scrollHeight: document.documentElement.scrollHeight,
       },
+      doc_tag: DOC_TAG,
       elementCount: count,
       truncated,
       ...(truncated
@@ -408,6 +455,191 @@
         : {}),
       tree: lines.join('\n'),
     };
+  }
+
+  // ------------------------------------------------------------------ what changed
+  // Before an action the background takes a mark; after it, asks for the difference. The
+  // agent then sees "this appeared, that went away, this value changed" without re-reading.
+
+  let changeMark = null; // { url, title, items: Map<refNumber, line>, text: Map<line, count> }
+
+  function interactiveItems() {
+    const items = new Map();
+    const stack = [document.body || document.documentElement];
+    let seen = 0;
+    while (stack.length && items.size < 1500 && seen < 20000) {
+      const el = stack.pop();
+      seen += 1;
+      if (!el || SKIP_TAGS.has(el.tagName)) continue;
+      if (el.getAttribute?.('aria-hidden') === 'true' || !isVisible(el)) continue;
+      const role = getRole(el);
+      const notable = isInteractive(el, role) || role === 'dialog' || role === 'alertdialog' || role === 'alert' || role === 'status' || role === 'heading';
+      if (notable && hasBox(el)) {
+        const name = accessibleName(el, role);
+        const state = elementState(el, role).join(' ');
+        const n = Number(refFor(el).split('_').pop());
+        items.set(n, { head: `${role || el.tagName.toLowerCase()}${name ? ` "${name}"` : ''}`, state, ref: refFor(el) });
+      }
+      const kids = childElements(el);
+      for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+    }
+    return items;
+  }
+
+  function markChanges() {
+    changeMark = { url: location.href, title: document.title, items: interactiveItems() };
+    return { ok: true, doc_tag: DOC_TAG };
+  }
+
+  function diffChanges({ max = 12 } = {}) {
+    const before = changeMark;
+    const now = { url: location.href, title: document.title, items: interactiveItems() };
+    changeMark = now;
+    if (!before) return { ok: true, doc_tag: DOC_TAG, fresh: true, url: now.url, title: now.title };
+    const added = [];
+    const removed = [];
+    const changed = [];
+    for (const [n, item] of now.items) {
+      const old = before.items.get(n);
+      if (!old) added.push(`${item.head} [${item.ref}]${item.state ? ` ${item.state}` : ''}`);
+      else if (old.head !== item.head || old.state !== item.state) {
+        changed.push(
+          old.head !== item.head
+            ? `${old.head} is now ${item.head} [${item.ref}]${item.state ? ` ${item.state}` : ''}`
+            : `${item.head} [${item.ref}]: ${old.state || '(no state)'} -> ${item.state || '(no state)'}`
+        );
+      }
+    }
+    for (const [n, item] of before.items) {
+      if (!now.items.has(n)) removed.push(item.head);
+    }
+    const total = added.length + removed.length + changed.length;
+    const urlChanged = before.url !== now.url;
+    if (!total && !urlChanged && before.title === now.title) return { ok: true, doc_tag: DOC_TAG, changes: 'none' };
+    const cut = (list) => (list.length > max ? [...list.slice(0, max), `(${list.length - max} more)`] : list);
+    return {
+      ok: true,
+      doc_tag: DOC_TAG,
+      changes: {
+        ...(urlChanged ? { url: now.url } : {}),
+        ...(before.title !== now.title ? { title: now.title } : {}),
+        ...(added.length ? { appeared: cut(added) } : {}),
+        ...(removed.length ? { gone: cut(removed) } : {}),
+        ...(changed.length ? { changed: cut(changed) } : {}),
+      },
+    };
+  }
+
+  // ------------------------------------------------------------------ replay locators
+  // A recorded step must find "the same control" on a later visit, when refs are different.
+  // A locator describes the control the way a person would (role and name) plus the stable
+  // attributes developers give it; ids that look generated are left out.
+
+  function stableId(el) {
+    const id = el.id || '';
+    return id && id.length <= 40 && !/\d{4,}|[0-9a-f]{8,}|^:r/i.test(id) ? id : '';
+  }
+
+  function locatorKey(el) {
+    const role = getRole(el) || el.tagName.toLowerCase();
+    return { role, name: cleanText(accessibleName(el, getRole(el)), 120) };
+  }
+
+  function candidatesByRole(role) {
+    const out = [];
+    const stack = [document.body || document.documentElement];
+    let seen = 0;
+    while (stack.length && seen < 20000) {
+      const el = stack.pop();
+      seen += 1;
+      if (!el || SKIP_TAGS.has(el.tagName) || !isVisible(el)) continue;
+      if ((getRole(el) || el.tagName.toLowerCase()) === role && hasBox(el)) out.push(el);
+      const kids = childElements(el);
+      for (let i = kids.length - 1; i >= 0; i -= 1) stack.push(kids[i]);
+    }
+    return out;
+  }
+
+  function describeRef({ ref, element_id } = {}) {
+    const el = resolveRef(ref, element_id);
+    if (!el) return missingRef(ref, element_id);
+    const key = locatorKey(el);
+    const twins = candidatesByRole(key.role).filter((c) => locatorKey(c).name === key.name);
+    let hrefPath = '';
+    if (el.tagName === 'A') {
+      try {
+        hrefPath = new URL(el.href).pathname;
+      } catch {
+        hrefPath = '';
+      }
+    }
+    const locator = {
+      role: key.role,
+      name: key.name,
+      ...(stableId(el) ? { id: stableId(el) } : {}),
+      ...(el.getAttribute('name') ? { name_attr: el.getAttribute('name') } : {}),
+      ...(el.getAttribute('data-testid') || el.getAttribute('data-test') ? { test_id: el.getAttribute('data-testid') || el.getAttribute('data-test') } : {}),
+      ...(el.getAttribute('placeholder') ? { placeholder: cleanText(el.getAttribute('placeholder'), 80) } : {}),
+      ...(el.tagName === 'INPUT' ? { type: (el.getAttribute('type') || 'text').toLowerCase() } : {}),
+      ...(hrefPath ? { href_path: hrefPath } : {}),
+      ...(twins.length > 1 ? { nth: Math.max(0, twins.indexOf(el)), of: twins.length } : {}),
+    };
+    return { ok: true, locator };
+  }
+
+  function locate({ locator } = {}) {
+    if (!locator?.role) return { ok: false, error: 'Bad locator.' };
+    const wantName = String(locator.name || '');
+    const scored = [];
+    for (const el of candidatesByRole(locator.role)) {
+      const name = locatorKey(el).name;
+      let score = 0;
+      let anchored = false;
+      if (wantName && name === wantName) {
+        score += 4;
+        anchored = true;
+      } else if (wantName && name.toLowerCase() === wantName.toLowerCase()) {
+        score += 3;
+        anchored = true;
+      }
+      if (locator.test_id && (el.getAttribute('data-testid') || el.getAttribute('data-test')) === locator.test_id) {
+        score += 4;
+        anchored = true;
+      }
+      if (locator.id && el.id === locator.id) {
+        score += 3;
+        anchored = true;
+      }
+      if (locator.name_attr && el.getAttribute('name') === locator.name_attr) {
+        score += 2;
+        anchored = true;
+      }
+      if (locator.placeholder && cleanText(el.getAttribute('placeholder') || '', 80) === locator.placeholder) {
+        score += 1.5;
+        anchored = anchored || !wantName;
+      }
+      if (locator.href_path && el.tagName === 'A') {
+        try {
+          if (new URL(el.href).pathname === locator.href_path) score += 2;
+        } catch {
+          // not a URL
+        }
+      }
+      if (locator.type && el.tagName === 'INPUT' && (el.getAttribute('type') || 'text').toLowerCase() === locator.type) score += 0.5;
+      if (!wantName && !locator.id && !locator.test_id && !locator.name_attr && !locator.placeholder) anchored = true; // unnamed control: position decides
+      if (anchored) scored.push({ el, score });
+    }
+    if (!scored.length) return { ok: false, error: `No ${locator.role}${wantName ? ` named "${wantName}"` : ''} on the page.` };
+    const best = Math.max(...scored.map((c) => c.score));
+    const top = scored.filter((c) => c.score === best).map((c) => c.el);
+    let el = top[0];
+    if (top.length > 1) {
+      if (typeof locator.nth !== 'number' || top.length !== locator.of) {
+        return { ok: false, error: `${top.length} controls match ${locator.role}${wantName ? ` "${wantName}"` : ''}; the page differs from when this was recorded.` };
+      }
+      el = top[Math.min(locator.nth, top.length - 1)];
+    }
+    return { ok: true, ref: refFor(el), describe: describe(el) };
   }
 
   // ------------------------------------------------------------------ find
@@ -495,6 +727,7 @@
 
     return {
       ok: true,
+      doc_tag: DOC_TAG,
       query,
       matches,
       ...(matches.length ? {} : { hint: 'No match. Try different words, read_page, or a screenshot.' }),
@@ -592,7 +825,7 @@
         'background: rgba(99, 102, 241, 0.14)',
         'border-radius: 6px',
         'pointer-events: none',
-        'z-index: 2147483647',
+        'z-index: 2147483646',
         'transition: opacity 0.45s ease',
         'box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2)',
       ].join(';');
@@ -625,30 +858,42 @@
     return cursorMs;
   }
 
-  // ------------------------------------------------------------------ agent overlay (cursor + live glow)
-  // Own colours (cyan -> indigo), deliberately not Claude's orange. Change them here only.
+  // ------------------------------------------------------------------ agent overlay (privacy glow + cursor)
+  // Cyan -> indigo privacy frame with trusted Stop control and active agent label.
 
   const OVERLAY_CSS = `
     :host { all: initial; --omni-a: #22d3ee; --omni-b: #6366f1; --omni-ink: #ffffff; --omni-pill: #1e1b4b; --omni-stop: #ef4444; }
-    .wrap { position: fixed; inset: 0; pointer-events: none; z-index: 2147483647; opacity: 0; transition: opacity .35s ease; }
+    .wrap { position: fixed; inset: 0; pointer-events: none; z-index: 2147483646; opacity: 0; transition: opacity .35s ease; }
     .wrap.on { opacity: 1; }
     .glow { position: fixed; inset: 0; border-radius: 2px; border: 3px solid transparent;
       border-image: linear-gradient(135deg, var(--omni-a), var(--omni-b), var(--omni-a)) 1;
-      box-shadow: inset 0 0 22px 4px rgba(34, 211, 238, .45), inset 0 0 48px 8px rgba(99, 102, 241, .35);
+      box-shadow: inset 0 0 26px 5px rgba(34, 211, 238, .48), inset 0 0 56px 10px rgba(99, 102, 241, .38);
       animation: omniPulse 2.4s ease-in-out infinite; }
-    @keyframes omniPulse { 0%, 100% { opacity: .65; } 50% { opacity: 1; } }
-    .pill { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px;
-      padding: 7px 8px 7px 14px; border-radius: 999px; background: var(--omni-pill); color: var(--omni-ink);
+    .wrap.ready .glow { border-width: 2px;
+      box-shadow: inset 0 0 18px 3px rgba(34, 211, 238, .32), inset 0 0 38px 6px rgba(99, 102, 241, .24);
+      animation: omniReadyPulse 3.6s ease-in-out infinite; }
+    @keyframes omniPulse { 0%, 100% { opacity: .68; } 50% { opacity: 1; } }
+    @keyframes omniReadyPulse { 0%, 100% { opacity: .45; } 50% { opacity: .78; } }
+    .pill { position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%); display: flex; align-items: center; gap: 9px;
+      padding: 6px 8px 6px 10px; border-radius: 999px; background: var(--omni-pill); color: var(--omni-ink);
       font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; pointer-events: auto;
-      box-shadow: 0 6px 24px rgba(30, 27, 75, .45), 0 0 0 1px rgba(99, 102, 241, .6); }
-    .dot { width: 8px; height: 8px; border-radius: 50%; background: linear-gradient(135deg, var(--omni-a), var(--omni-b));
+      max-width: calc(100vw - 32px);
+      box-shadow: 0 8px 28px rgba(15, 23, 42, .52), 0 0 0 1.5px rgba(99, 102, 241, .75); }
+    .logo { width: 20px; height: 20px; flex-shrink: 0; display: block; border-radius: 5px; }
+    .dot { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: linear-gradient(135deg, var(--omni-a), var(--omni-b));
       animation: omniPulse 1.2s ease-in-out infinite; }
+    .label { white-space: nowrap; }
+    .action { font-weight: 500; opacity: .82; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 240px; }
+    .action:empty { display: none; }
+    .action::before { content: "· "; opacity: .65; }
     .stop { all: unset; cursor: pointer; padding: 5px 11px; border-radius: 999px; background: var(--omni-stop); color: #fff;
       font: 600 12px/1.2 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .wrap.ready .stop { background: rgba(99, 102, 241, .85); }
     .stop:hover { filter: brightness(1.1); }
     .cursor { position: fixed; left: 0; top: 0; width: 26px; height: 26px; will-change: transform;
       transition-property: transform; transition-timing-function: cubic-bezier(.22, .9, .3, 1);
       filter: drop-shadow(0 2px 3px rgba(0, 0, 0, .35)); }
+    .cursor.hidden { display: none; }
     .ripple { position: fixed; width: 34px; height: 34px; margin: -17px 0 0 -17px; border-radius: 50%;
       border: 2px solid var(--omni-a); background: rgba(99, 102, 241, .18); animation: omniRipple .55s ease-out forwards; }
     @keyframes omniRipple { from { transform: scale(.3); opacity: 1; } to { transform: scale(1.4); opacity: 0; } }
@@ -656,30 +901,39 @@
       .glow, .dot { animation: none; } .cursor { transition-duration: 0ms !important; } .ripple { animation-duration: .01s; }
     }
   `;
+  const LOGO_SVG = `<svg class="logo" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none" aria-hidden="true">
+    <rect x="4" y="4" width="120" height="120" rx="28" fill="#0f1530" stroke="#22d3ee" stroke-width="5"/>
+    <path d="M20 33Q20 22 31 22L53 22C60 22 61 34 69 34L97 34Q108 34 108 45L108 64Q108 75 97 75L90 75Q85 75 85 70L85 59Q85 48 74 48L54 48Q43 48 43 59L43 70Q43 75 38 75L31 75Q20 75 20 64Z" fill="#f8fafc"/>
+    <rect x="50.5" y="55" width="8.5" height="25" rx="4.25" fill="#67e8f9"/>
+    <rect x="69" y="55" width="8.5" height="25" rx="4.25" fill="#67e8f9"/>
+    <rect x="59.5" y="95" width="9" height="11.5" rx="4.5" fill="#6366f1"/>
+    <path d="M45 82Q45 77.5 49.5 77.5L78.5 77.5Q83 77.5 83 82L83 84C83 94 75 98.5 64 98.5C53 98.5 45 94 45 84Z" fill="#22d3ee"/>
+  </svg>`;
   const CURSOR_SVG = `<svg viewBox="0 0 26 26" width="26" height="26" xmlns="http://www.w3.org/2000/svg">
     <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#22d3ee"/><stop offset="1" stop-color="#6366f1"/></linearGradient></defs>
     <path d="M3 2 L3 21 L8.2 16.4 L11.6 24 L15 22.5 L11.7 15.1 L18.5 15.1 Z" fill="url(#g)" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/>
   </svg>`;
 
-  const overlay = { host: null, root: null, wrap: null, cursor: null, x: null, y: null, active: false, idleTimer: null };
+  const overlay = { host: null, root: null, wrap: null, cursor: null, x: null, y: null, active: false, mode: 'idle', idleTimer: null };
 
   function ensureOverlay() {
     if (overlay.host?.isConnected) return overlay;
     const host = document.createElement('omni-agent-overlay');
-    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;display:block;';
+    host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;display:block;';
     const root = host.attachShadow({ mode: 'open' });
     host.dataset.state = 'idle';
     root.innerHTML = `<style>${OVERLAY_CSS}</style>
       <div class="wrap"><div class="glow"></div>
-        <div class="pill" role="status"><span class="dot"></span><span class="label">TabSocket is working…</span>
+        <div class="pill" role="status">${LOGO_SVG}<span class="dot"></span><span class="label">TabSocket AI active</span><span class="action"></span>
           <button class="stop" type="button">Stop</button></div>
         <div class="cursor">${CURSOR_SVG}</div></div>`;
     root.querySelector('.stop').addEventListener('click', (e) => {
       e.stopPropagation();
-      // Only a real user click stops the agent; a page script cannot cancel it.
+      // Only a real user click stops or detaches the agent; a page script cannot cancel it.
       if (!e.isTrusted) return;
       try {
-        chrome.runtime.sendMessage({ target: 'TABSOCKET_BG', type: 'AGENT_STOP' });
+        const type = overlay.mode === 'ready' ? 'DETACH_ACTIVE_TAB' : 'AGENT_STOP';
+        chrome.runtime.sendMessage({ target: 'TABSOCKET_BG', type });
       } catch {
         // extension reloaded
       }
@@ -709,15 +963,27 @@
    * Show the live glow, pill and cursor. The overlay fades out by itself after ttl_ms
    * without a refresh, so a suspended service worker can never leave it stuck on.
    */
-  function agentActive({ label, ttl_ms } = {}) {
+  function agentActive({ label, action, ttl_ms, show_cursor = true, mode = 'live' } = {}) {
     ensureOverlay();
-    if (label) overlay.root.querySelector('.label').textContent = label;
+    const isReady = mode === 'ready';
+    overlay.mode = isReady ? 'ready' : 'live';
+    overlay.host.style.visibility = 'visible';
+    overlay.root.querySelector('.label').textContent = label || (isReady ? 'TabSocket CLI ready' : 'TabSocket AI active');
+    const actionEl = overlay.root.querySelector('.action');
+    if (actionEl) actionEl.textContent = isReady ? '' : String(action || '').slice(0, 60);
+    overlay.root.querySelector('.stop').textContent = isReady ? 'Detach' : 'Stop';
+    overlay.cursor.classList.toggle('hidden', isReady || show_cursor === false);
+    overlay.wrap.classList.toggle('ready', isReady);
     overlay.active = true;
-    overlay.host.dataset.state = 'live';
+    overlay.host.dataset.state = isReady ? 'ready' : 'live';
+    overlay.host.dataset.agent = label || (isReady ? 'TabSocket CLI ready' : 'TabSocket AI active');
+    if (action && !isReady) overlay.host.dataset.action = String(action).slice(0, 60);
+    else delete overlay.host.dataset.action;
     overlay.wrap.classList.add('on');
-    if (ttl_ms || !overlay.idleTimer) {
-      clearTimeout(overlay.idleTimer);
-      overlay.idleTimer = setTimeout(agentIdle, Math.max(1000, Number(ttl_ms) || 20000));
+    clearTimeout(overlay.idleTimer);
+    overlay.idleTimer = null;
+    if (!isReady || ttl_ms) {
+      overlay.idleTimer = setTimeout(agentIdle, Math.max(1000, Number(ttl_ms) || (isReady ? 300000 : 45000)));
     }
     return { ok: true };
   }
@@ -726,8 +992,9 @@
     clearTimeout(overlay.idleTimer);
     overlay.idleTimer = null;
     overlay.active = false;
+    overlay.mode = 'idle';
     if (overlay.host) overlay.host.dataset.state = 'idle';
-    overlay.wrap?.classList.remove('on');
+    overlay.wrap?.classList.remove('on', 'ready');
     return { ok: true };
   }
 
@@ -736,8 +1003,8 @@
     // Only the background turns the overlay on (it honours the "Show agent cursor" setting).
     if (!overlay.active || !Number.isFinite(x) || !Number.isFinite(y)) return { ok: true, ms: 0 };
     const dist = Math.hypot(x - overlay.x, y - overlay.y);
-    const reduced = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const ms = reduced || dist < 2 ? 0 : Math.round(Math.min(600, 250 + dist * 0.35));
+    const reduced = document.hidden || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const ms = reduced || dist < 2 ? 0 : Math.round(Math.min(180, 60 + dist * 0.12));
     // If the agent is about to click where the Stop pill sits, let the click pass through it.
     const pill = overlay.root.querySelector('.pill');
     const pr = pill.getBoundingClientRect();
@@ -774,8 +1041,11 @@
       if (hidden) overlay.host.dataset.captures = String(Number(overlay.host.dataset.captures || 0) + 1);
     }
     // Resolve after the next paint so a screenshot taken right after never shows the overlay.
+    // Background tabs do not run animation frames, so never wait on them alone.
     return new Promise((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve({ ok: true })));
+      const done = () => resolve({ ok: true });
+      requestAnimationFrame(() => requestAnimationFrame(done));
+      setTimeout(done, 200);
     });
   }
 
@@ -793,7 +1063,7 @@
         'background: rgba(99, 102, 241, 0.25)',
         'border-radius: 50%',
         'pointer-events: none',
-        'z-index: 2147483647',
+        'z-index: 2147483646',
         'transition: opacity 0.45s ease',
       ].join(';');
       dot.title = label || '';
@@ -1157,8 +1427,81 @@
     VIEWPORT: viewportInfo,
     APPROVAL_SHOW: showApprovalCard,
     APPROVAL_HIDE: hideApprovalCard,
+    MARK_ELEMENT: markElement,
+    DESCRIBE_REF: describeRef,
+    LOCATE: locate,
+    CHANGES_MARK: markChanges,
+    CHANGES_DIFF: diffChanges,
+    WHOAMI: () => ({ ok: true, doc_tag: DOC_TAG, url: location.href }),
+    FRAME_ANNOUNCE: frameAnnounce,
+    FRAME_LOCATE: frameLocate,
     GET_SELECTION: () => ({ ok: true, selection: window.getSelection()?.toString() || '' }),
   };
+
+  // ---------------------------------------------------------------- frames
+  // A frame from another origin runs its own copy of this script. To place it, the child posts
+  // a one-time random token to its parent; the parent sees which <iframe> the message came
+  // from. The token carries no information, so it does not matter that the page can see it.
+  const frameTokens = new Map(); // token -> <iframe>
+
+  function allFrameElements() {
+    const found = [];
+    const queue = [document];
+    while (queue.length && found.length < 200) {
+      const root = queue.shift();
+      found.push(...root.querySelectorAll('iframe, frame'));
+      for (const el of root.querySelectorAll('*')) {
+        const shadow = shadowOf(el);
+        if (shadow) queue.push(shadow);
+      }
+    }
+    return found;
+  }
+
+  window.addEventListener('message', (event) => {
+    const token = event.data?.__tabsocketFrame;
+    if (typeof token !== 'string' || token.length < 16 || token.length > 64) return;
+    // Fast path: check light-DOM iframes first before scanning shadow roots across the whole page.
+    let frame = null;
+    for (const f of document.querySelectorAll('iframe, frame')) {
+      if (f.contentWindow === event.source) {
+        frame = f;
+        break;
+      }
+    }
+    if (!frame) frame = allFrameElements().find((f) => f.contentWindow === event.source);
+    if (!frame) return;
+    frameTokens.set(token, frame);
+    setTimeout(() => frameTokens.delete(token), 5000);
+  });
+
+  function frameAnnounce({ token } = {}) {
+    if (window.parent === window || typeof token !== 'string') return { ok: false };
+    window.parent.postMessage({ __tabsocketFrame: token }, '*');
+    return { ok: true };
+  }
+
+  function frameLocate({ token } = {}) {
+    const frame = frameTokens.get(token);
+    if (!frame) return { ok: false };
+    let reachable = false;
+    try {
+      reachable = Boolean(frame.contentDocument);
+    } catch {
+      reachable = false;
+    }
+    const r = frame.getBoundingClientRect();
+    const cs = getComputedStyle(frame);
+    const own = frameOffset(frame);
+    return {
+      ok: true,
+      ref: refFor(frame),
+      reachable, // same-origin: this document already reads into it
+      visible: isVisible(frame) && r.width > 1 && r.height > 1,
+      x: own.x + r.left + frame.clientLeft + (parseFloat(cs.paddingLeft) || 0),
+      y: own.y + r.top + frame.clientTop + (parseFloat(cs.paddingTop) || 0),
+    };
+  }
 
   // ---------------------------------------------------------------- in-page approval card
   // The buttons live in the extension's approve.html, framed here. The page cannot script a
@@ -1172,19 +1515,37 @@
     }
     hideApprovalCard({ id });
     const host = document.createElement('tabsocket-approval');
-    host.style.cssText = 'all: initial; position: fixed; top: 16px; right: 16px; z-index: 2147483647;';
+    host.setAttribute('popover', 'manual');
+    host.style.cssText = [
+      'all: initial',
+      'position: fixed',
+      'inset: auto',
+      'top: 16px',
+      'right: 16px',
+      'margin: 0',
+      'padding: 0',
+      'border: 0',
+      'background: transparent',
+      'overflow: visible',
+      'z-index: 2147483647',
+    ].join(';');
     const root = host.attachShadow({ mode: 'closed' });
     const frame = document.createElement('iframe');
     frame.src = url;
     frame.title = 'TabSocket: approve agent action';
     frame.setAttribute('allow', '');
     frame.style.cssText = [
-      'display:block', 'width:440px', 'height:330px', 'max-width:calc(100vw - 32px)',
+      'display:block', 'width:440px', 'height:360px', 'max-width:calc(100vw - 32px)',
       'max-height:calc(100vh - 32px)', 'border:1px solid rgba(127,127,127,.35)', 'border-radius:12px',
       'box-shadow:0 12px 40px rgba(0,0,0,.28)', 'background:Canvas', 'color-scheme:light dark',
     ].join(';');
     root.appendChild(frame);
-    (document.body || document.documentElement).appendChild(host);
+    (document.documentElement || document.body).appendChild(host);
+    try {
+      host.showPopover?.();
+    } catch {
+      // Fall back to fixed z-index stacking if the Popover API is unavailable.
+    }
     approvalCards.set(id, host);
     return { ok: true };
   }

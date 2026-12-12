@@ -87,13 +87,22 @@
 
 ---
 
+### C. Added in the Claude-in-Chrome gap work
+
+- **Refs** carry a per-document tag (`ref_kqz_12`); stale refs are rejected. Content script runs in all frames; the service worker routes a call to the frame that owns the ref (`frameIdForRef`) and adds the frame offset for trusted clicks.
+- **Results** carry `page_changed`, `opened_tabs`, `downloads`, `dialog_open`; page-derived text is inside `<untrusted_webpage_content>` with forged tags escaped (`src/utils/untrusted.js`).
+- **MCP-only tools:** `batch`, `record_start` / `record_stop` / `run_flow` (flow files written by the bridge under `tabsocket-flows/`), `page_tools` (WebMCP). `tabsocket-mcp doctor` diagnoses the connection.
+- **Bridge:** no default token, one poller per browser (`TABSOCKET_BROWSER`), `POST /progress` keeps a call alive during an approval. The extension still works with the published 0.3.3 bridge; the new bridge features need an npm publish.
+- **Side panel:** `src/agent/loop.js` pins the run to a tab, asks the service worker for the site-rule verdict (`POLICY_CHECK`), and answers every tool call on Stop. `src/providers/http.js` holds the SSE reader and typed API errors; `callLLM` retries. The Anthropic adapter streams, caches, replays reply blocks unchanged (thinking blocks must not be edited), and falls back to a plain request if an endpoint rejects the optional features.
+- **Not verified live:** the Anthropic request features (streaming, caching, server-side clearing, refusal fallback) are covered by unit tests with a fake server only; no real API call was made. WebMCP was tested against a stand-in with the documented API shape, not a Chrome build that ships it.
+
 ## 4. How to Run & Test Live in Chrome
 
 ### Run Automated Tests
 ```bash
 npm test
 ```
-Expected: `12/12 passing` (zero external npm dependencies required).
+Expected: all passing (zero external npm dependencies required).
 
 ### Load Unpacked in Chrome (Brave / Edge / Arc)
 1. Go to `chrome://extensions` → enable **Developer mode** → click **Load unpacked** → select `/Users/shakti/startup/plugin`.
@@ -104,7 +113,7 @@ Expected: `12/12 passing` (zero external npm dependencies required).
    ```bash
    TABSOCKET_BRIDGE_PORT=41937 TABSOCKET_BRIDGE_TOKEN=tabsocket-dev-token node bridge/mcp-server.js
    ```
-2. In the Side Panel → **Settings** → enable **CLI / MCP Tunnel** (pre-filled with `http://127.0.0.1:41937` and `tabsocket-dev-token`) → click **Save Settings**.
+2. In the Side Panel → **Settings** → enable **CLI / MCP Tunnel** (the URL is pre-filled; paste `tabsocket-dev-token` as the token for this local test, or use the token generated at install in both places) → click **Save Settings**.
 3. Register in Antigravity (`~/.gemini/config/mcp_config.json`):
    ```json
    {
@@ -142,7 +151,7 @@ Expected: `12/12 passing` (zero external npm dependencies required).
    - Next from the research (Tier 2): WebMCP (`navigator.modelContext`) tool discovery, Bedrock / Vertex / Azure providers, named browsers/profiles for multi-browser targeting, a `tabsocket doctor` command, detection of Edge / Brave / Arc / Vivaldi.
    - No plan-approval step (`update_plan`) in the side panel; no file upload, GIF recording or cross-origin iframe support.
    - `npx -y tabsocket-mcp` in the copied configs only works once the package is published to npm; until then use `node /abs/path/bridge/mcp-server.js`.
-   - The bridge falls back to the token `tabsocket-dev-token` when `TABSOCKET_BRIDGE_TOKEN` is unset, so any local process can drive the browser; require a real token for release.
+   - Fixed in v0.4: there is no default pairing token. Each install generates its own; the bridge refuses to listen without `TABSOCKET_BRIDGE_TOKEN`.
 
 1. **Live Chrome Smoke Test** *(Immediate Next Step)*:
    - Load unpacked in Chrome and test clicking/typing on real sites (React apps, forms, multi-tab workflows), OpenRouter OAuth redirect flow, and Antigravity MCP round-trip.

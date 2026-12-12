@@ -32,12 +32,12 @@ const FOREGROUND = {
 
 const REF = {
   type: 'string',
-  description: 'Element reference from read_page or find, e.g. "ref_12".',
+  description: 'Element reference from read_page or find, e.g. "ref_kqz_12". Refs belong to the page that issued them; after a navigation or reload, read the page again.',
 };
 
 const ELEMENT_ID = {
   type: 'integer',
-  description: 'Legacy numeric id (same number as the ref, e.g. 12 for "ref_12"). Prefer ref.',
+  description: 'Legacy numeric id (the trailing number of the ref). Prefer ref.',
 };
 
 export const COMPUTER_ACTIONS = [
@@ -54,10 +54,19 @@ export const COMPUTER_ACTIONS = [
   'scroll_to',
   'wait',
   'zoom',
+  'dialog',
 ];
 
 /** computer actions that only observe the page */
 const COMPUTER_READ_ACTIONS = new Set(['screenshot', 'wait', 'zoom', 'scroll', 'scroll_to']);
+
+const SHOT_SCALE = {
+  type: 'number',
+  minimum: 0.25,
+  maximum: 1,
+  description:
+    'For screenshots: shrink the image to save tokens. 1 (default) is full size; 0.5 is half the width and height, about a quarter of the cost. Use a small scale to check layout or that a page loaded; use 1 (or zoom) to read small text. Coordinates for the computer tool are always in the pixel space of the image you received.',
+};
 
 export const BROWSER_TOOLS = [
   // ---------------------------------------------------------------- tabs
@@ -107,6 +116,25 @@ export const BROWSER_TOOLS = [
     },
   },
   {
+    name: 'close_tab',
+    category: 'action',
+    destructive: true,
+    description:
+      'Close one or more browser tabs by tab_id (or tab_ids), or omit both to close the current working tab. Closing tabs outside this session\'s tab group asks the user for approval first. Never closes tabs on sites the user blocked or set to read-only.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tab_id: TAB_ID,
+        tab_ids: {
+          type: 'array',
+          items: { type: 'integer' },
+          description: 'Optional list of tab_ids (from list_tabs) to close in one call.',
+        },
+      },
+      required: [],
+    },
+  },
+  {
     name: 'navigate',
     category: 'action',
     description: 'Navigate a tab to a URL (http/https), or go back, forward, or reload. Waits for the page to load.',
@@ -118,6 +146,10 @@ export const BROWSER_TOOLS = [
           type: 'string',
           enum: ['back', 'forward', 'reload'],
           description: 'History/reload action instead of specifying a URL.',
+        },
+        force: {
+          type: 'boolean',
+          description: 'Leave even if the page asks "Leave site? Changes may not be saved". Without it such a navigation is cancelled and reported.',
         },
         tab_id: TAB_ID,
       },
@@ -144,7 +176,7 @@ export const BROWSER_TOOLS = [
     name: 'read_page',
     category: 'read',
     description:
-      'Return an accessibility-tree view of the page: roles, accessible names, values and states, each element tagged with a stable ref (e.g. ref_12) usable by click_element, type_text, form_input, computer and scroll_page. Refs stay valid until the element leaves the DOM. Use filter="interactive" for just controls, or ref_id to expand one region.',
+      'Return an accessibility-tree view of the page: roles, accessible names, values and states, each element tagged with a stable ref (e.g. ref_kqz_12) usable by click_element, type_text, form_input, computer and scroll_page. Refs stay valid until the element leaves the DOM or the page navigates; a ref from an earlier page is rejected, never matched to another element. Use filter="interactive" for just controls, or ref_id to expand one region.',
     parameters: {
       type: 'object',
       properties: {
@@ -196,7 +228,7 @@ export const BROWSER_TOOLS = [
       'Capture the visible area of the tab. The returned image size defines the coordinate space used by the computer tool. Pass save_to to also keep a full-resolution copy on disk (e.g. as QA evidence).',
     parameters: {
       type: 'object',
-      properties: { save_to: SAVE_TO, tab_id: TAB_ID },
+      properties: { scale: SHOT_SCALE, save_to: SAVE_TO, tab_id: TAB_ID },
       required: [],
     },
   },
@@ -249,21 +281,35 @@ export const BROWSER_TOOLS = [
   {
     name: 'click_element',
     category: 'action',
-    description: 'Click an element by ref (from read_page or find). Uses real mouse input when available.',
+    description:
+      'Click an element by ref (from read_page or find) OR directly by plain-language query (e.g. "Notifications", "Buy now button") in one turn. Uses real mouse input when available.',
     parameters: {
       type: 'object',
-      properties: { ref: REF, element_id: ELEMENT_ID, tab_id: TAB_ID },
+      properties: {
+        ref: REF,
+        query: {
+          type: 'string',
+          description: 'Optional plain-language description of the control to find and click in one call (use instead of ref when you already know what to click).',
+        },
+        element_id: ELEMENT_ID,
+        tab_id: TAB_ID,
+      },
       required: [],
     },
   },
   {
     name: 'type_text',
     category: 'action',
-    description: 'Focus an input, textarea or editable element by ref and enter text into it.',
+    description:
+      'Focus an input, textarea or editable element by ref OR directly by plain-language query (e.g. "search box", "email input") and enter text into it.',
     parameters: {
       type: 'object',
       properties: {
         ref: REF,
+        query: {
+          type: 'string',
+          description: 'Optional plain-language description of the input to find and type into in one call (use instead of ref).',
+        },
         element_id: ELEMENT_ID,
         text: { type: 'string', description: 'The text to type.' },
         clear_first: { type: 'boolean', description: 'Clear existing text first (default true).' },
@@ -329,7 +375,8 @@ export const BROWSER_TOOLS = [
       'left_click_drag (start_coordinate -> coordinate); type (text into the focused element);',
       'key (space-separated keys or chords, e.g. "Enter", "ctrl+a Backspace", "cmd+shift+t");',
       'scroll (coordinate + scroll_direction + scroll_amount ticks); scroll_to (ref); wait (duration seconds, max 10);',
-      'zoom (region [x0, y0, x1, y1] returned at full resolution).',
+      'zoom (region [x0, y0, x1, y1] returned at full resolution);',
+      'dialog (answer a JavaScript alert / confirm / prompt the page opened: accept true or false, text for a prompt). A result with dialog_opened means the page is frozen until you answer.',
     ].join(' '),
     parameters: {
       type: 'object',
@@ -345,13 +392,15 @@ export const BROWSER_TOOLS = [
           items: { type: 'number' },
           description: '[x, y] drag start for left_click_drag.',
         },
+        scale: SHOT_SCALE,
         region: {
           type: 'array',
           items: { type: 'number' },
           description: '[x0, y0, x1, y1] for zoom.',
         },
         ref: REF,
-        text: { type: 'string', description: 'Text for type, or keys for key.' },
+        text: { type: 'string', description: 'Text for type, keys for key, or the answer to a prompt dialog.' },
+        accept: { type: 'boolean', description: 'For dialog: true presses OK, false presses Cancel. Default true.' },
         modifiers: {
           type: 'string',
           description: 'Held modifiers for clicks, e.g. "shift" or "ctrl+shift".',
@@ -412,6 +461,92 @@ export const BROWSER_TOOLS = [
       required: ['code'],
     },
   },
+  {
+    name: 'page_tools',
+    category: 'action', // "list" is treated as a read, see toolCallCategory
+    description:
+      'Use the tools a page offers to agents itself (WebMCP, document.modelContext). action "list" returns each tool\'s name, description and input schema; action "call" runs one by name with an input object. When a page offers a tool for what you need (search, add to cart, book), prefer it: it is faster and more reliable than clicking through the interface. Most pages offer none; then list returns an empty array or supported: false.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'call'] },
+        name: { type: 'string', description: 'For call: the tool name from list.' },
+        input: { type: 'object', description: 'For call: arguments matching the tool\'s input schema.' },
+        tab_id: TAB_ID,
+      },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'record_start',
+    category: 'read',
+    mcpOnly: true,
+    description:
+      'Start recording this session\'s successful navigations and actions as a replayable flow. Use it before doing a task the user will want repeated (a login, a weekly export, a form). Finish with record_stop.',
+    parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'record_stop',
+    category: 'read',
+    mcpOnly: true,
+    description:
+      'Stop recording and save the flow as tabsocket-flows/<name>.json in the working directory. Pass variables to turn recorded values into placeholders, e.g. { "email": "ada@example.com" } replaces that text with {{email}} so run_flow can supply another value. Typed passwords are never saved; they always become {{password}}.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Flow name: letters, digits, - and _.' },
+        variables: { type: 'object', description: 'Map of variable name to the literal value that was used while recording.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'run_flow',
+    category: 'read', // each step is checked against the site rules on its own
+    mcpOnly: true,
+    description:
+      'Replay a saved flow with no model in the loop: each step finds its control again by role and name, then acts. Much faster and cheaper than redoing the task step by step. If a step does not fit the page, the run stops there and returns what the page looks like now: do that step yourself, then call run_flow again with from_step.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Flow name given to record_stop.' },
+        vars: { type: 'object', description: 'Values for the flow\'s {{variables}}.' },
+        from_step: { type: 'number', description: 'Start at this step number (1-based). Default 1.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'batch',
+    category: 'read', // each step is checked against the site rules on its own
+    mcpOnly: true,
+    description: [
+      'Run several browser tool calls in ONE round trip. Steps run in order and stop at the first one that fails; you get every finished step\'s result plus the failure.',
+      'Use it whenever you already know the next few steps (for example: navigate then click_element with query, or fill a form: type, type, select, click). It is much faster than one call per step.',
+      'Refs must come from a read_page / find you already have; use query on click_element / type_text when chaining after a navigation inside the same batch.',
+      'Not allowed inside a batch: batch, file_upload, save_pdf, and save_to. Only the last screenshot of a batch is returned as an image.',
+    ].join(' '),
+    parameters: {
+      type: 'object',
+      properties: {
+        actions: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          description: 'The calls to run, in order.',
+          items: {
+            type: 'object',
+            properties: {
+              name: { type: 'string', description: 'Tool name, e.g. "type_text" or "click_element".' },
+              input: { type: 'object', description: 'Arguments for that tool.' },
+            },
+            required: ['name'],
+          },
+        },
+      },
+      required: ['actions'],
+    },
+  },
 ];
 
 export const TOOL_MAP = Object.fromEntries(BROWSER_TOOLS.map((t) => [t.name, t]));
@@ -421,6 +556,7 @@ export function toolCallCategory(toolName, args = {}) {
   const tool = TOOL_MAP[toolName];
   if (!tool) return 'dangerous';
   if (toolName === 'computer' && COMPUTER_READ_ACTIONS.has(args?.action)) return 'read';
+  if (toolName === 'page_tools' && args?.action !== 'call') return 'read';
   return tool.category;
 }
 
@@ -437,15 +573,16 @@ export function toolAnnotations(tool) {
   return {
     title: tool.name.replace(/_/g, ' '),
     readOnlyHint: readOnly,
-    destructiveHint: tool.category === 'dangerous',
+    destructiveHint: tool.category === 'dangerous' || Boolean(tool.destructive),
     idempotentHint: readOnly,
     openWorldHint: true,
   };
 }
 
 const SHARED_GUIDANCE = `How to work with the browser:
-- Start by calling list_tabs (or tabs_create to open a fresh tab). Every tool accepts an optional tab_id; without it, the session's current working tab is used.
-- Prefer refs over coordinates: call read_page (filter "interactive" for a compact list) or find, then act with click_element, type_text or form_input using the ref. Refs stay stable while the element stays in the DOM; re-read after navigation or large UI changes.
+- Start by calling list_tabs (or tabs_create to open a fresh tab, close_tab to close tabs). If a tab has attached_tab=true, the user opened TabSocket specifically on that tab to work on it—act directly on it without opening a separate tab. Every tool accepts an optional tab_id; without it, the session's current working tab (or attached tab) is used.
+- For quick single-step actions when you already know the control label (e.g. "Notifications", "Search", "Sign in"), pass query directly to click_element or type_text to skip a separate find turn; otherwise call read_page (filter "interactive") or find, then act with ref. Refs stay stable while the element stays in the DOM; re-read after navigation or large UI changes.
+- If find returns no matches or read_page looks sparse on a rich SPA or canvas app, immediately take a screenshot (with scale=0.5 for speed) or navigate directly to a known section URL instead of retrying find repeatedly.
 - Use get_page_text to read articles and long content; use screenshot when layout, images or canvas content matter.
 - Use the computer tool for things refs cannot reach (canvas apps, drag and drop, hover menus, keyboard shortcuts). Its coordinates are in the pixel space of the latest screenshot.
 - For debugging web apps, use read_console, read_network and javascript_exec. Use save_pdf to keep a copy of a page, and screenshot save_to for evidence files.
@@ -463,6 +600,12 @@ You can inspect and interact with the user's open web pages using the provided b
 ${SHARED_GUIDANCE}`;
 
 /** Server-level instructions sent to MCP clients on initialize. */
-export const MCP_INSTRUCTIONS = `TabSocket controls the user's real, logged-in Chrome through the TabSocket extension. Each MCP session gets its own Chrome tab group, so it does not disturb the user's other tabs.
+export const MCP_INSTRUCTIONS = `TabSocket controls the user's real, logged-in Chrome through the TabSocket extension. Each MCP session gets its own Chrome tab group, or works directly on the user's attached tab (attached_tab=true) when the user opens TabSocket on a page.
 
-${SHARED_GUIDANCE}`;
+${SHARED_GUIDANCE}
+
+Working fast (minimize round trips and approval prompts):
+- Whenever you already know 2+ sequential steps (for example: navigate then read_page, fill multiple form fields then submit, or click then verify), send them together in ONE browser_batch call instead of separate calls.
+- For a task the user repeats, record it once (record_start ... record_stop) and next time use run_flow.
+- Action results include page_changed: the controls that appeared, went away or changed value (or "none" when nothing did, or navigated when a new page loaded). Use it instead of re-reading the page after every step.
+- A result may report what the action caused: dialog_opened (answer it with the computer tool, action "dialog", before anything else), opened_tabs, downloads.`;
